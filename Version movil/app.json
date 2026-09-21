@@ -1,0 +1,52 @@
+{
+  "expo": {
+    "name": "Rachel",
+    "slug": "rachel-movil",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#04040A",
+    "primaryColor": "#7B2FF7",
+    "ios": {
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "Rachel necesita el micrófono para escuchar lo que le pides.",
+        "NSCameraUsageDescription": "Rachel necesita la cámara para leer tus facturas.",
+        "NSPhotoLibraryUsageDescription": "Rachel necesita tus fotos para leer facturas que ya tomaste."
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#04040A",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "permissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.CAMERA"
+      ],
+      "usesCleartextTraffic": true
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Rachel necesita el micrófono para escuchar lo que le pides."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "Rachel necesita la cámara para leer tus facturas.",
+          "photosPermission": "Rachel necesita tus fotos para leer facturas que ya tomaste."
+        }
+      ],
+      "expo-font"
+    ]
+  }
+}

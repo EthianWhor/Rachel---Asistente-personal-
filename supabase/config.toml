@@ -1,0 +1,25 @@
+# ═══════════════════════════════════════════════════════════
+# Rachel · configuración del CLI de Supabase
+# ═══════════════════════════════════════════════════════════
+
+project_id = "rachel"
+
+# ── Edge Functions ──────────────────────────────────────────
+
+[functions.rachel-chat]
+# La llama la app con la anon key, que es un JWT válido.
+verify_jwt = true
+
+[functions.rachel-plan]
+verify_jwt = true
+
+[functions.telegram-webhook]
+# Telegram NO envía un JWT: envía su propio secreto en la cabecera
+# X-Telegram-Bot-Api-Secret-Token. Si se dejara verify_jwt activo,
+# Supabase rechazaría cada mensaje antes de que nuestro código lo viera.
+# La autenticación real la hace webhookAutentico() en _shared/telegram.ts.
+verify_jwt = false
+
+[functions.send-reminders]
+# La invoca pg_cron con la service_role key en la cabecera Authorization.
+verify_jwt = true

@@ -1,0 +1,50 @@
+# ═══════════════════════════════════════════════════════════
+# Rachel · keepalive
+#
+# Supabase pausa los proyectos gratuitos tras 7 días sin actividad. Si eso
+# pasa, Rachel deja de responder y hay que despausarla a mano desde el
+# dashboard — justo el día de la presentación, por ley de Murphy.
+#
+# Este workflow hace una consulta trivial cada día. GitHub Actions es gratis
+# (ilimitado en repos públicos, 2000 min/mes en privados) y esto consume
+# segundos.
+#
+# Requiere dos secretos del repositorio
+# (Settings → Secrets and variables → Actions):
+#   SUPABASE_URL       https://TU_REF.supabase.co
+#   SUPABASE_ANON_KEY  la anon key
+# ═══════════════════════════════════════════════════════════
+
+name: keepalive
+
+on:
+  schedule:
+    # 13:17 UTC ≈ 08:17 en Colombia. Minuto raro a propósito: los horarios
+    # "en punto" se encolan y GitHub los retrasa.
+    - cron: '17 13 * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Despertar la base de datos
+        env:
+          URL: ${{ secrets.SUPABASE_URL }}
+          KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$URL" ] || [ -z "$KEY" ]; then
+            echo "Faltan los secretos SUPABASE_URL / SUPABASE_ANON_KEY."
+            exit 1
+          fi
+          # rachel_hoy() es una función real: obliga a la base a despertar
+          # de verdad, no solo a responder el borde HTTP.
+          codigo=$(curl -s -o /tmp/salida -w '%{http_code}' \
+            -X POST "$URL/rest/v1/rpc/rachel_hoy" \
+            -H "apikey: $KEY" \
+            -H "Authorization: Bearer $KEY" \
+            -H "Content-Type: application/json" \
+            -d '{}')
+          echo "HTTP $codigo · $(cat /tmp/salida)"
+          [ "$codigo" = "200" ] || exit 1
