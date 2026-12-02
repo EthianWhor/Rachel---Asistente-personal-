@@ -159,7 +159,7 @@ export function fechaLocal(instante: Date, tz: string): string {
 }
 
 /** Día de la semana local (0 = domingo). */
-function diaSemanaLocal(instante: Date, tz: string): number {
+export function diaSemanaLocal(instante: Date, tz: string): number {
   const nombre = new Intl.DateTimeFormat('en-US', {
     timeZone: tz, weekday: 'short',
   }).format(instante);
