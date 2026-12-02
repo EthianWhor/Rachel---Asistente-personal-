@@ -30,6 +30,12 @@ vidas a la vez: **¿me alcanza el tiempo?**
       universidad y que lo agende sola.
 - [ ] **WhatsApp.** Un número de WhatsApp como segundo canal, además de
       Telegram.
+- [ ] **Movilidad con TransMilenio.** Un agente nuevo que, al decirle «salgo
+      de casa» o «salgo de la U», pregunte el destino y recomiende la ruta;
+      responda «¿en cuánto pasa el B11 en tal estación?» con el feed en vivo
+      (GTFS Realtime) y proponga alternativas si no alcanzas a llegar a tu
+      próximo compromiso. Primero hay que verificar los feeds en horario de
+      operación y el GTFS estático.
 - [ ] **Agente de secretaría (correo).** En pausa: el enrutador ya lo conoce,
       pero no tiene herramientas todavía.
 
