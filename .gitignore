@@ -20,12 +20,6 @@ desktop.ini
 # Node (solo si más adelante se añade tooling)
 node_modules/
 
-# App nativa (Expo). El código sí se versiona; lo generado no.
-Version movil/node_modules/
-Version movil/.expo/
-Version movil/dist/
-Version movil/*.log
-
 # Version de cron.sql con la service_role key ya puesta, lista para pegar.
 # El archivo plantilla (supabase/cron.sql) si se versiona; este no.
 supabase/cron.local.sql

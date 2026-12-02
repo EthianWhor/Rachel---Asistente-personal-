@@ -75,21 +75,18 @@ proyecto: *¿me alcanza el tiempo?* El planificador es TypeScript determinista
 `resumen_gastos`, `estado_tarjetas`, `registrar_pago_tarjeta`, `crear_cuenta`,
 `crear_meta_ahorro`, `abonar_meta`, `consultar_metas`.
 
-Vive en `_shared/` y no en el backend local a propósito: no necesita nada que
-solo Node tenga, y dejarlo ahí hace que **registrar un gasto por Telegram
-funcione con el PC apagado**. Que es cuando se gasta el dinero: en la calle.
+Vive en `_shared/`, en la nube: así **registrar un gasto por Telegram funciona
+con el PC apagado**. Que es cuando se gasta el dinero: en la calle.
 
-### Secretaría · `backend/src/agentes/secretaria/`
+### Secretaría · pendiente
 
-Correo por IMAP: listar no leídos, resumir un hilo, redactar un borrador.
+Correo: listar no leídos, resumir un hilo, redactar un borrador. **En pausa.**
+El enrutador ya la reconoce (está en `AGENTES` dentro de `agentes.ts`), pero
+todavía no tiene herramientas: si una frase cae solo en secretaría, Rachel no
+puede hacer nada con ella.
 
-Este sí vive solo en el backend local, y no por gusto: **IMAP necesita una
-conexión TCP cruda, que las Edge Functions de Supabase no permiten**. Es el
-único agente que obliga a tener servidor propio.
-
-Rachel redacta pero **no envía**. El taller acepta *"dejándolos en estado
-borrador o enviándolos previa confirmación"*, y un borrador no puede salir mal
-en mitad de una demostración.
+Si se retoma, ojo: IMAP necesita una conexión TCP cruda que las Edge Functions
+no permiten. La alternativa en la nube es la API de Gmail por HTTPS con OAuth.
 
 ---
 
@@ -143,15 +140,15 @@ Nunca se rompe el turno. Hay tres niveles:
 ```
 
 La única excepción es el 429 con todos los modelos agotados: ese se propaga
-para que el cliente caiga a su motor de reglas local, porque seguir hasta
+porque seguir hasta
 `conversar()` solo gastaría otro 429.
 
 ---
 
 ## Resultados medidos
 
-14 frases de prueba, todas acertadas
-([backend/verificar-enrutador.ts](../backend/verificar-enrutador.ts)):
+14 frases de prueba, todas acertadas (el script estaba en el backend local de
+la rama `v1-taller`):
 
 | Frase | Agentes |
 |---|---|
@@ -176,28 +173,15 @@ Ejemplo real de respuesta combinada:
 
 ---
 
-## Se ve en pantalla
+## Se ve en la respuesta
 
-El campo `razon` viaja en cada respuesta y la app lo pinta en gris encima de lo
-que Rachel contesta:
-
-```
-  → finanzas + planeacion: consulta gastos y tiempo disponible
-  Ethian, este mes llevas…
-```
-
-No es información de depuración. Es lo que convierte *"el orquestador decide
-solo"* de una afirmación en algo que se ve en cada turno. Y no cuesta ninguna
-petición extra: viaja en el mismo JSON que ya se devolvía.
+El campo `razon` viaja en cada respuesta del enrutador. La app del taller lo
+pintaba encima de lo que Rachel contestaba; hoy queda disponible para registrar
+o mostrar en Telegram si se quiere.
 
 ---
 
-## Dos entradas que no pasan por el enrutador
+## Una entrada que no pasa por el enrutador
 
-Hay dos casos donde preguntarle al modelo sería gastar una petición en algo que
-ya se sabe:
-
-- **Una foto de una factura** es dinero por definición → va directa a finanzas.
-- **Una notificación del banco** no conversa siquiera: entra por el webhook,
-  se extrae con `responseSchema` y se inserta. Ver
-  [ARQUITECTURA.md §3](ARQUITECTURA.md#3--diagrama-de-secuencia--ingesta-sin-fricción).
+**Una foto de una factura** es dinero por definición → va directa a finanzas,
+sin gastar una petición en preguntarle al modelo.

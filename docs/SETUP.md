@@ -6,10 +6,9 @@ credenciales. Son **tres credenciales**, todas gratuitas, y toma unos 30 minutos
 Cuando tengas las tres, pégalas en `.env.local` — ese archivo está en
 `.gitignore`, así que nunca se sube al repositorio.
 
-> **Regla de oro:** ninguna de estas claves va dentro del código de la app. Las
-> claves de Gemini y de Telegram viven **solo** en los secretos de Supabase, del
-> lado del servidor. La única que llega al celular es la `anon key` de Supabase,
-> que está diseñada para ser pública.
+> **Regla de oro:** ninguna de estas claves va dentro del código. Las claves de
+> Gemini y de Telegram viven **solo** en los secretos de Supabase, del lado del
+> servidor. La `anon key` de Supabase solo la usa el keepalive de GitHub.
 
 ---
 
@@ -268,7 +267,6 @@ En GitHub → Settings → Secrets and variables → Actions, añade:
 - [ ] `TELEGRAM_WEBHOOK_SECRET` generado
 - [ ] `.env.local` completo
 - [ ] Secretos cargados con `supabase secrets set`
-- [ ] `Version movil/src/config.js` relleno con la URL y la anon key
 - [ ] Migraciones aplicadas (`0001`, `0002`) y `seed.sql` con tus horarios reales
 - [ ] Las cuatro Edge Functions desplegadas
 - [ ] Webhook de Telegram registrado y `/start` enviado al bot
@@ -283,10 +281,10 @@ Rachel viene configurada en **modo usuario único**: no hay pantalla de login. L
 políticas de seguridad a nivel de fila (RLS) están **activadas** en todas las
 tablas, pero permiten al rol `anon` leer y escribir. En la práctica esto significa
 que **cualquiera con la URL del proyecto y la `anon key` puede ver los datos**.
-La `anon key` viaja dentro de la app, así que hay que darla por conocida.
+Ya no hay app que lleve la `anon key` dentro, así que hoy solo la conocen
+Supabase y los secretos de GitHub; aun así conviene no darla por secreta.
 
-Para un taller de clase es un riesgo aceptable y fue una decisión consciente. Si
-lo quieres cerrar (o si el profesor pregunta por seguridad), la migración a
+Fue una decisión consciente del taller. Para cerrarlo, la migración a
 Supabase Auth con un solo usuario toma unos 30 minutos: se activa
 email/password en el dashboard, se añade una columna `owner_id` a cada tabla y
 las políticas pasan de `using (true)` a `using (auth.uid() = owner_id)`.

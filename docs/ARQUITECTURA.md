@@ -7,169 +7,80 @@ petición de principio a fin, y cómo está modelada la base de datos.
 
 ## 1 · Topología
 
-Rachel corre en dos sitios a la vez, y la división no es estética: cada pieza
-está donde puede estar.
+Todo vive en la nube: así Rachel responde y recuerda con el PC apagado.
 
 ```
-        ┌───────── tailnet privado · Tailscale (WireGuard) ─────────┐
-        │                                                           │
-  ┌─────┴─────┐                      ┌──────────────────────────┐   │
-  │  Celular  │ ── datos móviles ──▶ │  backend/  ·  PC local   │   │
-  │  Expo Go  │   100.x.y.z:8791     │  Node 24 + Express       │   │
-  └─────┬─────┘                      │                          │   │
-        │                            │  POST /chat              │   │
-  ┌─────┴─────┐                      │  POST /webhook/banco     │   │
-  │MacroDroid │ ───────────────────▶ │  GET  /salud             │   │
-  └───────────┘                      └────────────┬─────────────┘   │
-                                                  │                 │
-        └─────────────────────────────────────────┼─────────────────┘
-                                                  │
-                          ┌───────────────────────▼──────────────────┐
-                          │         Supabase (nube)                  │
-                          │  PostgreSQL + RLS + pg_cron + Realtime   │
-                          │                                          │
-                          │  Edge Functions (Deno):                  │
-                          │    rachel-chat · rachel-plan             │
-                          │    telegram-webhook · send-reminders     │
-                          └───────────────────┬──────────────────────┘
-                                              │
-                              ┌───────────────┴───────────────┐
-                              ▼                               ▼
-                      Google Gemini API                 Telegram Bot API
+                ┌──────────────────────────────────────────┐
+   Telegram ──▶ │         Supabase (nube)                  │
+                │  PostgreSQL + RLS + pg_cron              │
+                │                                          │
+                │  Edge Functions (Deno):                  │
+                │    rachel-chat · rachel-plan             │
+                │    telegram-webhook · send-reminders     │
+                └───────────────────┬──────────────────────┘
+                                    │
+                    ┌───────────────┴───────────────┐
+                    ▼                               ▼
+            Google Gemini API                 Telegram Bot API
 ```
 
-### Qué vive dónde, y por qué
+| Función | Qué hace |
+|---|---|
+| `telegram-webhook` | Recibe mensajes y botones del bot, enruta a los agentes y responde |
+| `send-reminders` | La llama pg_cron: resumen diario, avisos de bloques, entregas y eventos |
+| `rachel-plan` | Genera y confirma el plan de la semana |
+| `rachel-chat` | Puerta HTTP de la conversación (texto, audio o foto); base para WhatsApp |
 
-| Pieza | Dónde | Motivo |
-|---|---|---|
-| Orquestador y agentes | Los dos | El código es el mismo archivo; ver §2 |
-| Webhook del banco | Solo PC | El taller exige que la automatización del móvil llegue al servidor propio por IP privada |
-| Agente de correo | Solo PC | IMAP necesita TCP crudo, que las Edge Functions no permiten |
-| Recordatorios y Telegram | Solo nube | Tienen que funcionar con el portátil apagado |
-| Base de datos | Solo nube | Único punto de verdad para los dos runtimes |
+`supabase/functions/_shared/` tiene toda la lógica y lo comparten las cuatro.
 
-### Un solo código fuente, dos runtimes
-
-`supabase/functions/_shared/` lo ejecutan **Deno** (en Supabase) y **Node 24**
-(en el PC), sin duplicar una línea. Tres piezas lo hacen posible:
-
-1. Los imports usan `npm:@supabase/supabase-js@2`, que Deno resuelve de forma
-   nativa, y que en Node resuelve un hook de resolución
-   ([backend/src/compat/resolver.mjs](../backend/src/compat/resolver.mjs)).
-2. Node 24 ejecuta TypeScript sin compilar y acepta imports con extensión
-   `.ts`, que es como Deno obliga a escribirlos.
-3. Un shim de tres líneas da un `Deno.env` que responde como el de verdad
-   ([backend/src/compat/deno.ts](../backend/src/compat/deno.ts)).
-
-La alternativa era copiar `tools.ts` —1.400 líneas— y mantener dos versiones de
-las mismas reglas de idempotencia y saneamiento. Se habrían separado en
-silencio, y el síntoma habría aparecido como *"por Telegram me contesta otra
-cosa"*.
+> La versión del taller tenía además una app Expo y un orquestador local en
+> Node al que el celular llegaba por Tailscale. Está en la rama `v1-taller`.
 
 ---
 
-## 2 · Diagrama de secuencia · comando por voz
-
-El caso completo: Ethian toca el orbe, dice una frase que mezcla dinero y
-tiempo, y Rachel le responde cruzando los dos dominios.
+## 2 · Diagrama de secuencia · un mensaje por Telegram
 
 ```mermaid
 sequenceDiagram
     autonumber
     actor E as Ethian
-    participant A as App (Expo Go)
-    participant T as Tailscale
-    participant B as backend/ (PC)
+    participant T as Telegram
+    participant W as telegram-webhook
     participant G as Gemini
     participant D as PostgreSQL
 
-    E->>A: toca el orbe y habla
-    Note over A: expo-audio graba m4a 16 kHz<br/>y corta al detectar silencio
-    A->>T: POST /chat { audio: base64 }
-    T->>B: 100.x.y.z:8791 (WireGuard)
-
-    B->>G: transcribir(audio)
-    G-->>B: "¿cuánto gasté y me alcanza el tiempo?"
+    E->>T: "¿cuánto gasté y me alcanza el tiempo?"
+    T->>W: POST + X-Telegram-Bot-Api-Secret-Token
+    W->>W: webhookAutentico()
 
     rect rgb(240, 240, 250)
-        Note over B,G: Enrutamiento
-        B->>G: extraer(frase, esquema de ruta)
-        G-->>B: { agentes: [finanzas, planeacion] }
+        Note over W,G: Enrutamiento
+        W->>G: extraer(frase, esquema de ruta)
+        G-->>W: { agentes: [finanzas, planeacion] }
     end
 
-    Note over B: componer() concatena<br/>los dos juegos de herramientas<br/>y las dos secciones del prompt
+    Note over W: componer() concatena<br/>los dos juegos de herramientas<br/>y las dos secciones del prompt
 
     loop hasta 4 rondas
-        B->>G: conversar(sistema, herramientas)
-        G-->>B: functionCall
-        B->>D: SELECT / INSERT
-        D-->>B: filas
-        B->>G: functionResponse
+        W->>G: conversar(sistema, herramientas)
+        G-->>W: functionCall
+        W->>D: SELECT / INSERT
+        D-->>W: filas
+        W->>G: functionResponse
     end
 
-    G-->>B: respuesta redactada
-    B->>D: guardar turno
-    B-->>T: { texto, enrutamiento, acciones }
-    T-->>A: respuesta
-    A->>A: expo-speech lee en voz alta
-    A-->>E: voz + transcripción + "→ finanzas + planeacion"
+    G-->>W: respuesta redactada
+    W->>D: guardar turno
+    W->>T: sendMessage
+    T-->>E: respuesta
 ```
 
-**Decisión visible en el diagrama:** la transcripción y el enrutamiento son
-llamadas aparte, antes del bucle. Meterlas dentro costaría reenviar el audio en
-cada ronda y perdería la transcripción cuando el modelo llama a una herramienta
-sin escribir texto.
+**Decisión visible en el diagrama:** el enrutamiento es una llamada aparte,
+antes del bucle, con su propio presupuesto de tiempo.
 
 ---
 
-## 3 · Diagrama de secuencia · ingesta sin fricción
-
-Ethian paga algo en la calle. No toca el teléfono.
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant Bk as App del banco
-    participant M as MacroDroid
-    participant T as Tailscale
-    participant W as /webhook/banco
-    participant G as Gemini
-    participant D as PostgreSQL
-    participant A as App de Rachel
-
-    Bk->>M: notificación push
-    Note over M: trigger: notificación recibida<br/>filtrada por paquete del banco
-    M->>T: POST { texto, app } + X-Rachel-Secreto
-    T->>W: 100.x.y.z:8791
-
-    W->>W: valida el secreto (timingSafeEqual)
-    W-->>M: 200 OK
-    Note over W,M: se contesta ANTES de procesar:<br/>MacroDroid reintenta ante fallo,<br/>y cada reintento sería otra fila
-
-    W->>D: INSERT bank_notifications (texto crudo)
-    Note over W,D: primero se guarda, pase lo que pase:<br/>si la extracción falla, el gasto se recupera
-
-    W->>G: extraer(texto, esquema)
-    G-->>W: { reconocido, monto, comercio, medio, confianza }
-
-    alt no es un movimiento
-        W->>D: UPDATE procesada=true, error="aviso de saldo"
-        Note over W: un aviso de saldo o un código OTP<br/>no son compras
-    else es una compra
-        W->>W: huella = monto|comercio|día|medio
-        W->>D: INSERT transactions (origen='notificacion')
-        alt la huella ya existía
-            D-->>W: 23505
-            Note over W: duplicado: la notificación llegó dos veces
-        else
-            D-->>A: Realtime: la pantalla se actualiza sola
-        end
-    end
-```
-
----
-
-## 4 · Modelo de datos
+## 3 · Modelo de datos
 
 Dos dominios en el mismo esquema: el tiempo (migraciones 0001-0007) y el dinero
 (0008).
@@ -312,13 +223,11 @@ Todas con `security_invoker = true`: respetan las políticas de quien consulta.
 
 ---
 
-## 5 · Seguridad
+## 4 · Seguridad
 
 | Frente | Cómo |
 |---|---|
 | Claves de Gemini y Telegram | Solo en los secretos de Supabase y en `.env.local`. Nunca llegan al cliente |
-| Acceso al backend local | Solo por el tailnet. Sin puertos abiertos, sin Funnel, sin URL pública |
-| Webhook del banco | Secreto en cabecera, comparado con `timingSafeEqual` |
 | Webhook de Telegram | `X-Telegram-Bot-Api-Secret-Token` verificado en `webhookAutentico()` |
 | Base de datos | RLS activado en todas las tablas |
 
@@ -330,21 +239,9 @@ está descrito al final de [SETUP.md](SETUP.md) y consiste en cambiar
 
 ---
 
-## 6 · Verificación
-
-Cada pieza tiene con qué comprobarse:
+## 5 · Verificación
 
 ```powershell
 # Módulos puros: planificador, fechas, saneamiento de dinero
 node --test supabase/functions/_shared/*_test.ts
-
-cd backend
-npm run spike                                    # el código compartido corre en Node
-node --import ./src/compat/arranque.ts --env-file=../.env.local verificar-finanzas.ts
-node --import ./src/compat/arranque.ts --env-file=../.env.local verificar-agente-finanzas.ts
-node --import ./src/compat/arranque.ts --env-file=../.env.local verificar-enrutador.ts
-node --import ./src/compat/arranque.ts --env-file=../.env.local verificar-ingesta.ts
 ```
-
-Los que tocan la base crean datos con el prefijo `ZZ-prueba-` y los borran al
-terminar, también si algo falla por el camino.
