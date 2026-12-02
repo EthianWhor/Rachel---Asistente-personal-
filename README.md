@@ -36,6 +36,16 @@ vidas a la vez: **¿me alcanza el tiempo?**
       (GTFS Realtime) y proponga alternativas si no alcanzas a llegar a tu
       próximo compromiso. Primero hay que verificar los feeds en horario de
       operación y el GTFS estático.
+- [ ] **Noticias.** Resumen por Telegram de los temas que interesan
+      (tecnología, juegos, Pokémon…), a partir del RSS de Google News y de
+      sitios concretos. Gemini filtra y resume; no se repiten noticias ya
+      enviadas.
+- [ ] **Manga y manhwa.** Aviso cuando sale un capítulo nuevo de una serie que
+      se sigue. Fuentes gratuitas sin clave: RSS de Webtoon (manhwa), API de
+      MangaDex y API de MangaUpdates.
+- [ ] **Llamadas por lo urgente.** Aviso escalonado: primero Telegram con
+      botones; si no hay respuesta, una llamada de voz por Telegram con
+      CallMeBot (gratuito, máximo 256 caracteres) que se repite hasta un tope.
 - [ ] **Agente de secretaría (correo).** En pausa: el enrutador ya lo conoce,
       pero no tiene herramientas todavía.
 
