@@ -52,7 +52,9 @@ export async function leerEventosOcupados(sb: SupabaseClient): Promise<Ocupado[]
     .from('v_agenda_horizonte')
     .select('inicio, fin, minutos')
     .eq('origen', 'evento')
-    .gt('minutos', 0)                       // los de todo el día no ocupan
+    // Lo que viene de Google: todo el día o marcado «disponible» no ocupa.
+    // La vista ya lo decidió en `ocupa`; aquí no se repite la regla.
+    .eq('ocupa', true)
     .gte('fin', new Date().toISOString());
   if (error) throw new Error(`No pude leer los compromisos: ${error.message}`);
 

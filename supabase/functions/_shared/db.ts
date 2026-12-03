@@ -7,7 +7,7 @@
  */
 
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2';
-import type { Ajustes, BloqueFijo, Ocupado, Tarea } from './planner.ts';
+import type { Ajustes, Ocupado, Tarea } from './planner.ts';
 import type { FilaAgenda, FilaCarga } from './agenda-visual.ts';
 
 export function admin(): SupabaseClient {
@@ -81,15 +81,6 @@ export async function leerTareasPendientes(sb: SupabaseClient): Promise<Tarea[]>
     prioridad: t.prioridad as number,
     peso_nota: t.peso_nota as number | null,
   }));
-}
-
-export async function leerBloquesFijos(sb: SupabaseClient): Promise<BloqueFijo[]> {
-  const { data, error } = await sb
-    .from('fixed_blocks')
-    .select('dia_semana, hora_inicio, hora_fin, valido_desde, valido_hasta, contexts!inner(activo)')
-    .eq('contexts.activo', true);
-  if (error) throw new Error(`No pude leer horarios fijos: ${error.message}`);
-  return (data ?? []) as unknown as BloqueFijo[];
 }
 
 /**

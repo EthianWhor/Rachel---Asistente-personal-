@@ -9,7 +9,7 @@
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2';
 import { planificar, resumirPlan, type Ajustes, type Resultado } from './planner.ts';
 import {
-  leerAjustes, leerBloquesFijos, leerOcupados, leerTareasPendientes,
+  leerAjustes, leerOcupados, leerTareasPendientes,
 } from './db.ts';
 import { leerEventosOcupados } from './event-service.ts';
 import { escapar } from './telegram.ts';
@@ -26,16 +26,18 @@ export async function generarPlan(sb: SupabaseClient): Promise<{
   ajustes: Ajustes;
   resumen: string;
 }> {
-  const [ajustes, tareas, bloquesFijos, ocupados, compromisos] = await Promise.all([
+  const [ajustes, tareas, ocupados, compromisos] = await Promise.all([
     leerAjustes(sb),
     leerTareasPendientes(sb),
-    leerBloquesFijos(sb),
     leerOcupados(sb),
     leerEventosOcupados(sb),
   ]);
 
   const resultado = planificar({
-    tareas, bloquesFijos, ajustes,
+    // Las clases ya no viven en `fixed_blocks`: están en Google Calendar y
+    // llegan como ocurrencias en `compromisos`. Pasarlas también aquí las
+    // contaría dos veces.
+    tareas, bloquesFijos: [], ajustes,
     // Dos fuentes, un mismo significado: espacio que no se puede tocar. Se unen
     // aquí y no dentro de leerOcupados() para que esa función siga diciendo la
     // verdad sobre lo que lee —scheduled_blocks— y no dos cosas a la vez.

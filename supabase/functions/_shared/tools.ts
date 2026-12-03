@@ -21,6 +21,8 @@ import { leerAgendaDeDia, leerCargaSemanal } from './db.ts';
 import { leerEventosActivos, sincronizarAvisosDeEventos } from './event-service.ts';
 import { diasEntre, proximaOcurrencia } from './events.ts';
 import { enviarMensaje } from './telegram.ts';
+import { notaDeFrescura } from './gcal.ts';
+import { leerEstadoSync } from './gcal-service.ts';
 import {
   diaDeHoy, pintarDia, pintarSemana, resolverDia, type Vista,
 } from './agenda-visual.ts';
@@ -1234,17 +1236,25 @@ export function crearHerramientas(
       nombre: 'consultar_agenda',
       descripcion:
         'Qué tiene Ethian hoy: clases, turnos, bloques de trabajo agendados y ' +
-        'las fechas o compromisos que caigan hoy.',
+        'las fechas o compromisos que caigan hoy. Si la respuesta trae ' +
+        'nota_calendario, díselo a Ethian tal cual: su agenda puede estar vieja.',
       parametros: { type: 'object', properties: {} },
       async ejecutar() {
-        const { data, error } = await sb
-          .from('v_agenda_hoy')
-          .select('titulo, contexto, inicio, fin, estado, minutos, origen')
-          .order('inicio');
+        const [{ data, error }, sync] = await Promise.all([
+          sb.from('v_agenda_hoy')
+            .select('titulo, contexto, inicio, fin, estado, minutos, origen, ocupa')
+            .order('inicio'),
+          leerEstadoSync(sb),
+        ]);
         if (error) throw new Error(error.message);
+
+        // Si Google no se ha podido leer hace rato, la agenda puede estar
+        // vieja: el modelo tiene que decirlo en vez de sonar seguro.
+        const nota = notaDeFrescura(sync.ultima_sync_ok, new Date(), tz);
 
         return {
           zona: tz,
+          ...(nota ? { nota_calendario: nota } : {}),
           agenda: (data ?? []).map((e) => ({
             titulo: e.titulo,
             contexto: e.contexto,
@@ -1258,7 +1268,9 @@ export function crearHerramientas(
             que_es: e.origen === 'fijo'
               ? 'clase o turno fijo'
               : e.origen === 'evento'
-                ? (e.minutos ? 'compromiso con hora' : 'fecha de todo el día')
+                ? (!e.minutos
+                  ? 'fecha de todo el día'
+                  : e.ocupa ? 'compromiso con hora' : 'con hora, marcado como disponible')
                 : 'bloque de trabajo',
             estado: e.estado,
           })),
