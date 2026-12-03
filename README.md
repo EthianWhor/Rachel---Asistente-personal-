@@ -3,8 +3,8 @@
 Asistente personal con IA para el día a día de alguien que estudia y trabaja al
 mismo tiempo. Vive en la nube y se habla con ella por Telegram.
 
-No es una lista de tareas. Rachel conoce las clases y los turnos de su dueño, y
-por eso puede responder la única pregunta que importa cuando se llevan tres
+No es una lista de tareas. Rachel lee el Google Calendar de su dueño —clases,
+turnos, citas— y por eso puede responder la única pregunta que importa cuando se llevan tres
 vidas a la vez: **¿me alcanza el tiempo?**
 
 > *«El jueves no alcanza. Tienes 11 horas asignadas y 8 disponibles. Te propongo
@@ -12,7 +12,8 @@ vidas a la vez: **¿me alcanza el tiempo?**
 
 | Pieza | Qué es | Dónde vive |
 |---|---|---|
-| **El backend** | Postgres + cuatro Edge Functions + Gemini | Supabase (nube) |
+| **El backend** | Postgres + cinco Edge Functions + Gemini | Supabase (nube) |
+| **Google Calendar** | la agenda de verdad: Rachel la lee y escribe en ella | la cuenta de Google |
 | **Telegram** | conversación, resumen diario, recordatorios y botones | el bot |
 | **Keepalive** | ping diario para que Supabase no pause el proyecto | GitHub Actions |
 
@@ -24,8 +25,9 @@ vidas a la vez: **¿me alcanza el tiempo?**
 
 ## Hoja de ruta
 
-- [ ] **Google Calendar.** Conectar los horarios de Google para limpiar el
-      semestre pasado y sincronizar clases, turnos y eventos.
+- [x] **Google Calendar.** Rachel lee todo el calendario (espejo cada 15 min),
+      crea eventos con los avisos de Google, carga el horario del semestre y
+      cierra las series viejas con confirmación por botón.
 - [ ] **Horario por foto.** Mandarle a Rachel la foto del horario nuevo de la
       universidad y que lo agende sola.
 - [ ] **WhatsApp.** Un número de WhatsApp como segundo canal, además de
@@ -60,9 +62,10 @@ Está limpio a propósito. No hay claves de API, ni tokens, ni URLs de proyecto.
 | `.env.local` | todas las claves (se crea copiando `.env.example`) | **No**, está en `.gitignore` |
 | `supabase/config.toml` | `project_id` (o lo pone solo `supabase link`) | Sí |
 
-Y **tres secretos** que viven únicamente del lado del servidor, cargados con
+Y **seis secretos** que viven únicamente del lado del servidor, cargados con
 `supabase secrets set`: `GEMINI_API_KEY`, `TELEGRAM_BOT_TOKEN`,
-`TELEGRAM_WEBHOOK_SECRET`.
+`TELEGRAM_WEBHOOK_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` y
+`GOOGLE_REFRESH_TOKEN`.
 
 **➡️ El paso a paso completo está en [docs/SETUP.md](docs/SETUP.md).**
 
@@ -73,8 +76,11 @@ Y **tres secretos** que viven únicamente del lado del servidor, cargados con
 - **Entiende lenguaje natural.** *«Tengo un parcial de móvil el jueves, me toma
   como cinco horas y vale el treinta por ciento»* se convierte en una tarea bien
   formada, con fecha, duración y peso.
-- **Planifica de verdad.** Coloca las tareas en los huecos reales entre clases y
-  turnos, las trocea en bloques de 90 minutos y detecta cuándo algo no cabe.
+- **Planifica de verdad.** Coloca las tareas en los huecos reales de tu Google
+  Calendar, las trocea en bloques de 90 minutos y detecta cuándo algo no cabe.
+- **Escribe en tu Google Calendar.** *«Agrégame el cumpleaños de Juan el 14 de
+  marzo»* o *«recuérdame pagar el arriendo cada mes el 5»*: lo crea en Google
+  con sus avisos, que suenan en tu celular.
 - **Lleva el dinero.** Gastos, ingresos, cuentas, tarjetas con su fecha de corte
   y metas de ahorro. *«Gasté treinta mil en el almuerzo»* basta.
 - **Lee facturas.** Con una foto del recibo saca el total, el comercio y la
@@ -82,9 +88,9 @@ Y **tres secretos** que viven únicamente del lado del servidor, cargados con
 - **Decide a quién preguntarle.** Un enrutador reparte cada frase entre los
   agentes de planeación y finanzas, y los combina cuando hace falta:
   *«¿me alcanza para salir el sábado?»* necesita mirar el dinero y la agenda.
-- **Te persigue por Telegram.** Resumen cada mañana, aviso 10 minutos antes de
-  cada bloque, alerta 24 h y 2 h antes de cada entrega. Con botones para marcar
-  hecho o posponer.
+- **Te persigue por Telegram.** Resumen cada mañana con lo de hoy y lo que se
+  viene en la semana, aviso 10 minutos antes de cada bloque, alerta 24 h y 2 h
+  antes de cada entrega. Con botones para marcar hecho o posponer.
 
 ## Cuánto cuesta
 
@@ -94,6 +100,7 @@ Cero. Cada pieza tiene capa gratuita permanente y ninguna pide tarjeta:
 |---|---|---|
 | Base de datos + backend | Supabase | 500 MB · 500 K invocaciones/mes |
 | Cerebro conversacional | Google Gemini Flash | ~1500 peticiones/día |
+| Agenda | Google Calendar API | 1 000 000 consultas/día |
 | Mensajería | Telegram Bot API | sin límite práctico |
 | Tareas programadas | pg_cron (dentro de Supabase) | incluido |
 | Keepalive | GitHub Actions | 2000 min/mes |
@@ -117,40 +124,31 @@ Rellena `.env.local` siguiendo [docs/SETUP.md](docs/SETUP.md). Para el
 
 ### 2 · Base de datos
 
-Pega en el **SQL Editor** del dashboard, en orden, los archivos de
-`supabase/migrations/` (del `0001` al `0008`) y luego `supabase/seed.sql`. O con
-el CLI:
+Sin `supabase login` ni contraseña de la base: las migraciones van por la API
+de administración con el token de `.env.local`.
 
 ```powershell
-supabase link --project-ref TU_PROJECT_REF
-supabase db push
+node --env-file=.env.local scripts/supabase-sql.mjs (Get-ChildItem supabase/migrations/*.sql | Sort-Object Name | ForEach-Object FullName)
 ```
 
-> `seed.sql` todavía trae el horario del semestre del taller. Se reemplazará por
-> la sincronización con Google Calendar (ver hoja de ruta).
+### 3 · Google Calendar y Edge Functions
 
-### 3 · Edge Functions
+Crea el cliente OAuth y autoriza una vez ([docs/SETUP.md](docs/SETUP.md) §4):
 
 ```powershell
-supabase secrets set GEMINI_API_KEY="..."
-supabase secrets set TELEGRAM_BOT_TOKEN="..."
-supabase secrets set TELEGRAM_WEBHOOK_SECRET="..."
-
-supabase functions deploy rachel-chat
-supabase functions deploy rachel-plan
-supabase functions deploy send-reminders
-supabase functions deploy telegram-webhook --no-verify-jwt
+node --env-file=.env.local scripts/google-autorizar.mjs
 ```
 
-`SUPABASE_URL` y `SUPABASE_SERVICE_ROLE_KEY` ya están disponibles dentro de las
-Edge Functions. `telegram-webhook` va sin JWT a propósito: Telegram no manda
-uno, y la función está protegida por su propio `secret_token`.
+Luego carga los secretos y despliega las cinco funciones (`rachel-chat`,
+`rachel-plan`, `send-reminders`, `gcal-sync`, `telegram-webhook`) con
+`npx supabase@latest … --remote=TU_PROJECT_REF`. Los comandos exactos están en
+SETUP §5 y §6.
 
 ### 4 · Telegram
 
 Registra el webhook una sola vez y escríbele `/start` al bot: Rachel guarda tu
-`chat_id` y ya sabe a dónde escribirte. Luego programa los recordatorios pegando
-`supabase/cron.sql` en el SQL Editor. Detalle en [docs/SETUP.md](docs/SETUP.md)
+`chat_id` y ya sabe a dónde escribirte. Luego programa los recordatorios y el
+refresco del calendario pegando `supabase/cron.sql` en el SQL Editor. Detalle en [docs/SETUP.md](docs/SETUP.md)
 §7 y §8.
 
 ### 5 · Keepalive
@@ -169,12 +167,12 @@ base una vez al día para que el plan gratuito no la pause.
                 │  PostgreSQL + RLS + pg_cron              │
                 │  Edge Functions: rachel-chat ·           │
                 │  rachel-plan · telegram-webhook ·        │
-                │  send-reminders                          │
+                │  send-reminders · gcal-sync              │
                 └───────────────────┬──────────────────────┘
                                     │
-                    ┌───────────────┴───────────────┐
-                    ▼                               ▼
-            Google Gemini API                 Telegram Bot API
+             ┌──────────────────────┼──────────────────────┐
+             ▼                      ▼                      ▼
+     Google Gemini API      Google Calendar API     Telegram Bot API
 ```
 
 El detalle está en [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md). El reparto
@@ -191,17 +189,24 @@ determinista, sin red. Los modelos de lenguaje razonan mal con aritmética de
 horarios y cada replanificación gastaría cuota. Así el planificador sigue
 funcionando cuando la cuota se agota.
 
-La misma separación aplica a las fechas:
-[`events.ts`](supabase/functions/_shared/events.ts) calcula cuándo vuelve a
-caer un cumpleaños o un pago mensual —y qué pasa con el 31 en febrero— sin
-tocar la base ni el modelo.
+La misma separación aplica al calendario:
+[`gcal.ts`](supabase/functions/_shared/gcal.ts) decide en frío qué fila sale de
+un evento de Google, qué regla de repetición se manda y qué avisos lleva, y se
+prueba sin red.
 
 ### Tareas y fechas no son lo mismo
 
 Una **tarea** consume horas y Rachel la reparte en bloques. Una **fecha** —un
-cumpleaños, una cita, el arriendo— simplemente ocurre: avisa una semana antes,
-el día anterior y esa misma mañana. Si además tiene hora, bloquea el hueco
-igual que una clase, pero no gasta el tope diario de estudio.
+cumpleaños, una cita, el arriendo— simplemente ocurre, y va a Google Calendar:
+Google avisa en el celular y Rachel la incluye en el resumen de la mañana. Si
+tiene hora, bloquea el hueco igual que una clase.
+
+### Google Calendar es la agenda
+
+Rachel no guarda su propia copia de las clases: lee el calendario de Google
+(un espejo que se refresca cada 15 minutos) y escribe en él con la cuenta del
+dueño. Cerrar las series del semestre pasado o borrar algo siempre pide
+confirmación con un botón de Telegram, y cerrar no borra lo que ya pasó.
 
 ### Estructura
 
@@ -210,14 +215,17 @@ igual que una clase, pero no gasta el tope diario de estudio.
 generar-secreto.ps1
 
 supabase/       EL BACKEND
-  migrations/     0001_schema · 0002_views · … · 0007_eventos · 0008_finanzas
-  seed.sql        horarios de ejemplo (se reemplazará por Google Calendar)
+  migrations/     0001_schema · … · 0008_finanzas · 0009_google_calendar · 0010_permisos
+  seed.sql        ajustes y contextos personales (sus horarios ya no se leen)
   cron.sql        <- se pega a mano, lleva la service_role key
   functions/
-    _shared/      planner · plan-service · events · event-service
+    _shared/      planner · plan-service · event-service
+                  gcal · google · gcal-service · tools-calendario
                   agenda-visual · gemini · telegram · db · sanear
                   tools · tools-finanzas · agentes · extraccion
-    rachel-chat · rachel-plan · telegram-webhook · send-reminders
+    rachel-chat · rachel-plan · telegram-webhook · send-reminders · gcal-sync
+
+scripts/        google-autorizar (OAuth una vez) · supabase-sql (migraciones sin login)
 
 docs/           SETUP · ARQUITECTURA · AGENTES
 .github/        keepalive: mantiene despierto el proyecto gratuito de Supabase
@@ -226,7 +234,7 @@ docs/           SETUP · ARQUITECTURA · AGENTES
 ## Comprobar que todo anda
 
 ```powershell
-node --test supabase/functions/_shared/*_test.ts   # 51 pruebas, sin red
+node --test supabase/functions/_shared/*_test.ts   # 65 pruebas, sin red
 ```
 
 No tocan la red ni la base: corren aunque todavía no hayas configurado nada.
@@ -239,7 +247,7 @@ No tocan la red ni la base: corren aunque todavía no hayas configurado nada.
 La usaba la app móvil; se conserva porque el canal de WhatsApp podrá reutilizar
 la misma lógica.
 
-**Seguridad.** Rachel corre en modo usuario único: RLS está activado pero las
-políticas permiten al rol `anon`. Cualquiera con la URL del proyecto y la
-`anon key` puede ver los datos. El paso a Supabase Auth está descrito al final
-de [docs/SETUP.md](docs/SETUP.md).
+**Seguridad.** La `anon key` no puede leer ni escribir ninguna tabla (migración
+`0010`); solo llamar `rachel_hoy()` para el keepalive. Todo el acceso a los
+datos pasa por las Edge Functions. Detalle al final de
+[docs/SETUP.md](docs/SETUP.md).

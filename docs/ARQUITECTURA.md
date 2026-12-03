@@ -17,21 +17,58 @@ Todo vive en la nube: así Rachel responde y recuerda con el PC apagado.
                 │  Edge Functions (Deno):                  │
                 │    rachel-chat · rachel-plan             │
                 │    telegram-webhook · send-reminders     │
+                │    gcal-sync                             │
                 └───────────────────┬──────────────────────┘
                                     │
-                    ┌───────────────┴───────────────┐
-                    ▼                               ▼
-            Google Gemini API                 Telegram Bot API
+             ┌──────────────────────┼──────────────────────┐
+             ▼                      ▼                      ▼
+     Google Gemini API      Google Calendar API     Telegram Bot API
+                            (OAuth con la cuenta
+                             de Ethian)
 ```
 
 | Función | Qué hace |
 |---|---|
 | `telegram-webhook` | Recibe mensajes y botones del bot, enruta a los agentes y responde |
-| `send-reminders` | La llama pg_cron: resumen diario, avisos de bloques, entregas y eventos |
+| `send-reminders` | La llama pg_cron: resumen diario, avisos de bloques y de entregas |
+| `gcal-sync` | La llama pg_cron cada 15 min: relee Google Calendar y reemplaza el espejo |
 | `rachel-plan` | Genera y confirma el plan de la semana |
 | `rachel-chat` | Puerta HTTP de la conversación (texto, audio o foto); base para WhatsApp |
 
-`supabase/functions/_shared/` tiene toda la lógica y lo comparten las cuatro.
+`supabase/functions/_shared/` tiene toda la lógica y lo comparten todas.
+
+### Google Calendar es la fuente de verdad
+
+Las clases, los turnos, los cumpleaños y las citas viven en el Google Calendar
+de Ethian, no en tablas de Rachel. Rachel los escribe ahí con la cuenta de
+Ethian (OAuth con refresh token) y los lee de una copia local:
+
+- **El espejo.** `gcal_ocurrencias` tiene una fila por ocurrencia, de ayer a
+  dentro de 60 días, de todos los calendarios visibles. Google expande las
+  series (`singleEvents=true`); Rachel no recalcula repeticiones.
+- **El refresco.** `gcal-sync` relee la ventana completa cada 15 minutos y la
+  reemplaza calendario por calendario, en una sola transacción
+  (`gcal_reemplazar`). Si Google niega el permiso, el espejo **no se vacía**:
+  se avisa una vez por Telegram y la agenda dice desde cuándo está vieja.
+- **Escribir.** Las herramientas de `tools-calendario.ts` crean y modifican en
+  Google y refrescan esa serie en el espejo antes de responder, para que
+  «agrégame X» y «¿qué tengo el jueves?» no se contradigan.
+- **Cerrar y borrar** nunca se hace directo: se guarda una propuesta en
+  `gcal_propuestas` y se aplica cuando Ethian pulsa ✅ en Telegram. Cerrar
+  una serie es ponerle `UNTIL`; lo que ya pasó no se borra.
+- **La marca.** Lo que crea Rachel lleva `extendedProperties.private.rachel`.
+  Solo eso puede modificar o proponer borrar, salvo que Ethian nombre el
+  evento.
+
+### Quién avisa qué
+
+| Qué | Quién avisa | Cuándo |
+|---|---|---|
+| Clases, citas, pagos con hora | Google (en el celular) | 30 min antes y al empezar, o lo que se pidió |
+| Cumpleaños y fechas de todo el día | Google | el día anterior a las 19:00 |
+| Lo que viene en la semana | Rachel, en el resumen de la mañana | «📆 Próximos días» |
+| Bloques de estudio | Rachel por Telegram | 10 min antes |
+| Entregas de tareas | Rachel por Telegram | 24 h y 2 h antes |
 
 > La versión del taller tenía además una app Expo y un orquestador local en
 > Node al que el celular llegaba por Tailscale. Está en la rama `v1-taller`.
@@ -82,20 +119,22 @@ antes del bucle, con su propio presupuesto de tiempo.
 
 ## 3 · Modelo de datos
 
-Dos dominios en el mismo esquema: el tiempo (migraciones 0001-0007) y el dinero
-(0008).
+Dos dominios en el mismo esquema: el tiempo (migraciones 0001-0007 y 0009) y
+el dinero (0008). La 0010 fija los permisos.
+
+`fixed_blocks` y `events` siguen en la base pero ya no se leen ni se escriben:
+las clases y las fechas salen del espejo de Google Calendar.
 
 ```mermaid
 erDiagram
     settings ||--o{ contexts : "configura"
-    contexts ||--o{ fixed_blocks : "clases y turnos"
     contexts ||--o{ tasks : "de qué vida"
-    contexts ||--o{ events : "de qué vida"
     tasks ||--o{ tasks : "subtareas"
     tasks ||--o{ scheduled_blocks : "se reparte en"
     tasks ||--o{ reminders : "avisa de"
     scheduled_blocks ||--o{ reminders : "avisa de"
-    events ||--o{ reminders : "avisa de"
+    gcal_ocurrencias }o--|| gcal_estado : "salud del refresco"
+    gcal_propuestas }o--o{ gcal_ocurrencias : "cierra o borra"
 
     accounts ||--o{ transactions : "de dónde sale"
     categories ||--o{ transactions : "en qué se fue"
@@ -125,11 +164,27 @@ erDiagram
         timestamptz fin
         text estado "sugerido|confirmado|..."
     }
-    events {
+    gcal_ocurrencias {
+        text calendar_id
+        text event_id "UK con calendar_id"
+        text serie_id "null = evento suelto"
+        timestamptz inicio
+        timestamptz fin
+        boolean todo_el_dia
+        boolean ocupa "false si es de todo el día o «disponible»"
+        boolean creado_por_rachel
+    }
+    gcal_estado {
+        boolean id PK "fila única"
+        timestamptz ultima_sync_ok
+        text error
+        boolean aviso_enviado
+    }
+    gcal_propuestas {
         uuid id PK
-        date fecha "civil, no instante"
-        time hora_inicio "null = todo el día"
-        text repetir "no|mensual|anual"
+        text accion "cerrar|borrar"
+        jsonb payload
+        text estado "pendiente|aplicada|descartada|fallida"
     }
     reminders {
         uuid id PK
@@ -194,7 +249,7 @@ la base, donde ninguno puede saltárselo. Es texto legible
 filas que colisionaron y ver por qué.
 
 **`dia_corte` es un entero, no una fecha.** *"El 15 de cada mes"* es
-recurrencia civil, igual que `events.fecha`. Y así la regla del 29/30/31 no se
+recurrencia civil, no un instante. Y así la regla del 29/30/31 no se
 reescribe: `v_tarjetas` se la pregunta a `rachel_ocurre()`, que ya la tiene y ya
 está probada.
 
@@ -210,7 +265,7 @@ da 0.3.
 
 | Vista | Responde a |
 |---|---|
-| `v_agenda_horizonte` | Qué hay en los próximos 14 días |
+| `v_agenda_horizonte` | Qué hay en los próximos 14 días: Google Calendar más los bloques de estudio |
 | `v_carga_semanal` | Cuántas horas comprometidas por día, y si se pasa |
 | `v_tareas_en_riesgo` | Qué no cabe antes de su fecha límite |
 | `v_saldos` | Cuánto hay en cada cuenta |
@@ -219,7 +274,7 @@ da 0.3.
 | `v_gasto_por_categoria` | En qué se va el mes, contra el presupuesto |
 | `v_metas` | Cuánto falta para cada meta y cuántos días quedan |
 
-Todas con `security_invoker = true`: respetan las políticas de quien consulta.
+Todas con `security_invoker = true`: respetan los permisos de quien consulta.
 
 ---
 
@@ -227,21 +282,20 @@ Todas con `security_invoker = true`: respetan las políticas de quien consulta.
 
 | Frente | Cómo |
 |---|---|
-| Claves de Gemini y Telegram | Solo en los secretos de Supabase y en `.env.local`. Nunca llegan al cliente |
+| Claves de Gemini, Telegram y Google | Solo en los secretos de Supabase y en `.env.local`. Nunca llegan al cliente |
 | Webhook de Telegram | `X-Telegram-Bot-Api-Secret-Token` verificado en `webhookAutentico()` |
-| Base de datos | RLS activado en todas las tablas |
+| Base de datos | RLS en todas las tablas y, desde la 0010, sin permisos para `anon` ni `authenticated` |
+| Keepalive | `anon` solo puede llamar `rachel_hoy()` (`security definer`) |
+| Google Calendar | Permisos mínimos: `calendar.events` y `calendar.calendarlist.readonly` |
+| Borrar o cerrar en Google | Solo con confirmación por botón; una propuesta se aplica una sola vez |
 
-**Limitación conocida:** Rachel corre en modo usuario único. Las políticas RLS
-permiten al rol `anon`, así que cualquiera con la URL del proyecto puede leer
-los datos. Fue una decisión consciente para el taller; el paso a Supabase Auth
-está descrito al final de [SETUP.md](SETUP.md) y consiste en cambiar
-`using (true)` por `using (auth.uid() = owner_id)`.
+Todo el acceso a los datos pasa por las Edge Functions con la service_role.
 
 ---
 
 ## 5 · Verificación
 
 ```powershell
-# Módulos puros: planificador, fechas, saneamiento de dinero
+# Módulos puros: planificador, Google Calendar, saneamiento de dinero
 node --test supabase/functions/_shared/*_test.ts
 ```

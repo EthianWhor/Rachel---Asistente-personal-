@@ -147,7 +147,7 @@ function desfase(instante: Date, tz: string): number {
 /**
  * Fecha local 'YYYY-MM-DD' de un instante.
  *
- * Se exporta, igual que `aInstante` y `aMinutos`, para que `events.ts` no
+ * Se exporta, igual que `aInstante` y `aMinutos`, para que `gcal.ts` no
  * tenga que rehacerla: la aritmética de zona horaria con Intl tiene que
  * existir una sola vez, es el código más fácil de copiar mal.
  */

@@ -44,10 +44,10 @@ explicar tareas cuando la frase iba de dinero.
       │  PLANEACIÓN  │ │   FINANZAS   │ │  SECRETARÍA  │
       ├──────────────┤ ├──────────────┤ ├──────────────┤
       │ tareas       │ │ gastos       │ │ correo       │
-      │ eventos      │ │ ingresos     │ │ borradores   │
+      │ calendario   │ │ ingresos     │ │ borradores   │
       │ horarios     │ │ tarjetas     │ │ resúmenes    │
       │ planificar   │ │ metas        │ │              │
-      │ 15 herram.   │ │ 10 herram.   │ │ pendiente    │
+      │ 18 herram.   │ │ 10 herram.   │ │ pendiente    │
       └──────┬───────┘ └──────┬───────┘ └──────┬───────┘
              └────────────────┼────────────────┘
                               ▼
@@ -65,9 +65,15 @@ esto. Por eso el bucle de function calling no se tocó.
 
 ### Planeación · `_shared/tools.ts`
 
-La Rachel original. Tareas, eventos, horarios, y la pregunta que define el
-proyecto: *¿me alcanza el tiempo?* El planificador es TypeScript determinista
+La Rachel original. Tareas, agenda y la pregunta que define el proyecto:
+*¿me alcanza el tiempo?* El planificador es TypeScript determinista
 (`planner.ts`), no el modelo.
+
+Desde que se conectó Google Calendar trae además `_shared/tools-calendario.ts`:
+`crear_evento_calendario`, `cargar_horario`, `listar_calendario`,
+`modificar_evento_calendario`, `series_activas`, `proponer_cerrar_series` y
+`proponer_borrar_evento`. Las dos últimas no cambian nada: mandan un mensaje
+con botones y esperan el ✅ de Ethian.
 
 ### Finanzas · `_shared/tools-finanzas.ts`
 
