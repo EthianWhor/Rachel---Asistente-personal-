@@ -417,6 +417,28 @@ export function textoPropuesta(
   return `🗑 <b>Borrar de tu Google Calendar</b>${serie ? ' (toda la serie)' : ''}:\n${lista}`;
 }
 
+/* ═══════════════ Resumen de la mañana ═══════════════ */
+
+const DIAS_CORTOS = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
+const MAX_PROXIMAS = 8;
+
+/**
+ * Las líneas de «📆 Próximos días»: `  · jue 4 · 08:00 Título`. La hora solo
+ * si la tiene. Si son más de 8, la novena dice cuántas faltan.
+ */
+export function lineasProximas(
+  filas: { titulo: string; inicio: string; todo_el_dia: boolean }[], tz: string,
+): string[] {
+  const lineas = filas.slice(0, MAX_PROXIMAS).map((f) => {
+    const ini = new Date(f.inicio);
+    const dia = `${DIAS_CORTOS[diaSemanaLocal(ini, tz)]} ${Number(fechaLocal(ini, tz).slice(8))}`;
+    const hora = f.todo_el_dia ? '' : `${horaLocal(ini, tz)} `;
+    return `  · ${dia} · ${hora}${html(f.titulo)}`;
+  });
+  if (filas.length > MAX_PROXIMAS) lineas.push(`  · y ${filas.length - MAX_PROXIMAS} más`);
+  return lineas;
+}
+
 /* ═══════════════ Salud de la sincronización ═══════════════ */
 
 /** Null si el espejo está al día; si no, la frase que Rachel debe decir. */

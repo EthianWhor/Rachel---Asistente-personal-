@@ -17,7 +17,8 @@ import assert from 'node:assert/strict';
 import {
   agruparSeries, avisosPorDefecto, construirCuerpoEvento, construirRrule,
   cuerpoDeCambios, debeAvisarFalla, mapearEvento, minutosEntre, notaDeFrescura,
-  primeraFechaConDia, puedeModificar, rruleConHasta, textoPropuesta, validarEntrada,
+  lineasProximas, primeraFechaConDia, puedeModificar, rruleConHasta, textoPropuesta,
+  validarEntrada,
   type FilaOcurrencia,
 } from './gcal.ts';
 
@@ -296,4 +297,21 @@ test('textoPropuesta: cerrar lista las series y el último día', () => {
 test('textoPropuesta: borrar dice si es la serie entera', () => {
   assert.match(textoPropuesta('borrar', ['Gimnasio'], null, true), /toda la serie/);
   assert.doesNotMatch(textoPropuesta('borrar', ['Gimnasio'], null, false), /toda la serie/);
+});
+
+/* ═══════════════ Resumen de la mañana ═══════════════ */
+
+test('lineasProximas: día corto, hora si la tiene, escapado y máximo 8', () => {
+  const l = lineasProximas([
+    { titulo: 'Cumple <Juan>', inicio: '2026-12-04T05:00:00.000Z', todo_el_dia: true },
+    { titulo: 'Pagar arriendo', inicio: '2026-12-05T13:00:00.000Z', todo_el_dia: false },
+  ], TZ);
+  assert.deepEqual(l, ['  · vie 4 · Cumple &lt;Juan&gt;', '  · sáb 5 · 08:00 Pagar arriendo']);
+
+  const muchas = Array.from({ length: 12 }, (_, i) => ({
+    titulo: `x${i}`, inicio: '2026-12-04T05:00:00.000Z', todo_el_dia: true,
+  }));
+  const r = lineasProximas(muchas, TZ);
+  assert.equal(r.length, 9);
+  assert.equal(r[8], '  · y 4 más');
 });

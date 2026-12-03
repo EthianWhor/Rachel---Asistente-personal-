@@ -12,7 +12,8 @@
  */
 
 import { admin, json, leerAjustes } from '../_shared/db.ts';
-import { sincronizarAvisosDeEventos } from '../_shared/event-service.ts';
+import { leerEstadoSync, leerProximasFechas } from '../_shared/gcal-service.ts';
+import { lineasProximas, notaDeFrescura } from '../_shared/gcal.ts';
 import { enviarMensaje, escapar } from '../_shared/telegram.ts';
 
 const LOTE = 25;   // tope por ejecución; lo que sobre va en la siguiente
@@ -32,12 +33,9 @@ Deno.serve(async () => {
     const resumen = await quizaResumenDiario(sb, ajustes, chatId);
     const enviados = await vaciarCola(sb, chatId);
 
-    // Al final a propósito, no al principio: recalcular los avisos borra los
-    // pendientes y solo reinserta los futuros, así que hacerlo antes de vaciar
-    // la cola se llevaría por delante justo los que vencían en este minuto.
-    const avisos = await sincronizarAvisosDeEventos(sb, ajustes);
-
-    return json({ enviados, resumen_diario: resumen, avisos_programados: avisos });
+    // Los avisos de cumpleaños, citas y pagos ya no se encolan aquí: viven en
+    // Google Calendar y es Google quien los manda al celular.
+    return json({ enviados, resumen_diario: resumen });
   } catch (e) {
     const err = e as Error;
     console.error('[send-reminders]', err);
@@ -160,14 +158,22 @@ async function redactarResumen(
   nombre: string,
   tz: string,
 ) {
-  const [agenda, carga, riesgo] = await Promise.all([
+  const [agenda, carga, riesgo, proximas, sync] = await Promise.all([
     sb.from('v_agenda_hoy').select('titulo, contexto, inicio, minutos, origen').order('inicio'),
     sb.from('v_carga_semanal').select('dia, horas_comprometidas, sobrecargado').order('dia'),
     sb.from('v_tareas_en_riesgo').select('titulo, imposible, vencida').order('holgura_min'),
+    // Si falla, el resumen sale igual sin esa sección: es un extra, no el núcleo.
+    leerProximasFechas(sb, tz).catch(() => []),
+    leerEstadoSync(sb),
   ]);
 
   const hoy = agenda.data ?? [];
   const lineas: string[] = [`☀️ Buenos días, ${nombre}.`, ''];
+
+  // Primero: si el calendario no se ha podido leer, todo lo de abajo puede
+  // estar viejo y Ethian tiene que saberlo antes de fiarse.
+  const nota = notaDeFrescura(sync.ultima_sync_ok, new Date(), tz);
+  if (nota) lineas.push(escapar(nota), '');
 
   // El aviso "del mismo día" de una fecha especial ES este resumen: sale a la
   // misma hora, así que encolar un segundo mensaje sería mandarlo dos veces.
@@ -193,6 +199,10 @@ async function redactarResumen(
       const icono = e.origen === 'fijo' ? '📌' : e.origen === 'evento' ? '📅' : '▸';
       lineas.push(`  ${icono} ${e.minutos ? h : 'todo el día'} ${escapar(e.titulo)}`);
     }
+  }
+
+  if (proximas.length) {
+    lineas.push('', `📆 <b>Próximos días</b>`, ...lineasProximas(proximas, tz));
   }
 
   const criticas = (riesgo.data ?? []).filter((r) => r.imposible || r.vencida);

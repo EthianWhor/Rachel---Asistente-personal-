@@ -19,6 +19,7 @@ import {
   debeAvisarFalla, mapearEvento, rruleConHasta, type EventoGoogle, type FilaOcurrencia,
 } from './gcal.ts';
 import { leerAjustes } from './db.ts';
+import { aInstante, fechaLocal } from './planner.ts';
 import { enviarMensaje } from './telegram.ts';
 
 const DIA_MS = 86_400_000;
@@ -243,6 +244,34 @@ export async function descartarPropuesta(sb: SupabaseClient, id: string): Promis
 }
 
 /* ═══════════════ Lecturas ═══════════════ */
+
+/**
+ * Lo que se viene desde mañana hasta dentro de `dias`, para el resumen de la
+ * mañana. Lo de hoy ya sale en la agenda del día.
+ *
+ * Sin la rutina: una serie que ocurre dos o más veces en las próximas dos
+ * semanas (las clases, el gimnasio) llenaría la lista y taparía lo que de
+ * verdad hay que recordar —un cumpleaños, una cita, el pago del mes—.
+ */
+export async function leerProximasFechas(
+  sb: SupabaseClient, tz: string, dias = 7,
+): Promise<{ titulo: string; inicio: string; todo_el_dia: boolean }[]> {
+  const manana = aInstante(fechaLocal(new Date(), tz), 0, tz) + DIA_MS;
+  const { data, error } = await sb.from('gcal_ocurrencias')
+    .select('titulo, inicio, todo_el_dia, serie_id')
+    .gte('inicio', new Date(manana).toISOString())
+    .lt('inicio', new Date(manana + 14 * DIA_MS).toISOString())
+    .order('inicio');
+  if (error) throw new Error(`No pude leer las próximas fechas: ${error.message}`);
+
+  const veces = new Map<string, number>();
+  for (const f of data ?? []) if (f.serie_id) veces.set(f.serie_id, (veces.get(f.serie_id) ?? 0) + 1);
+
+  const hasta = new Date(manana + dias * DIA_MS).toISOString();
+  return (data ?? [])
+    .filter((f) => f.inicio < hasta && (!f.serie_id || veces.get(f.serie_id)! < 2))
+    .map(({ titulo, inicio, todo_el_dia }) => ({ titulo, inicio, todo_el_dia }));
+}
 
 export async function leerEstadoSync(
   sb: SupabaseClient,
