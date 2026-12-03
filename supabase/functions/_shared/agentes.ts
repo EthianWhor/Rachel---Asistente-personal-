@@ -39,6 +39,7 @@ import {
   crearHerramientas, promptBase, seccionPlaneacion, type Ajustes,
 } from './tools.ts';
 import { crearHerramientasFinanzas, SECCION_FINANZAS } from './tools-finanzas.ts';
+import { crearHerramientasCalendario } from './tools-calendario.ts';
 
 export type IdAgente = 'planeacion' | 'finanzas' | 'secretaria';
 
@@ -212,7 +213,7 @@ export function componer(opciones: {
 
   for (const id of opciones.agentes) {
     if (id === 'planeacion') {
-      herramientas.push(...crearHerramientas(sb, tz, canal));
+      herramientas.push(...crearHerramientas(sb, tz, canal), ...crearHerramientasCalendario(sb, tz));
       secciones.push(seccionPlaneacion(ajustes.nombre));
       activos.push(id);
     } else if (id === 'finanzas') {
@@ -229,7 +230,7 @@ export function componer(opciones: {
   // Si el enrutador solo pidió agentes que no están disponibles aquí, queda
   // la planeación: es la Rachel de siempre y siempre sabe responder algo.
   if (!activos.length) {
-    herramientas.push(...crearHerramientas(sb, tz, canal));
+    herramientas.push(...crearHerramientas(sb, tz, canal), ...crearHerramientasCalendario(sb, tz));
     secciones.push(seccionPlaneacion(ajustes.nombre));
     activos.push('planeacion');
   }

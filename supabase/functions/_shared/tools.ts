@@ -13,13 +13,11 @@
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2';
 import type { Herramienta } from './gemini.ts';
 import {
-  aNumero, acotar, fechaLarga, hhmm, MAX_DESCRIPCION,
+  aNumero, acotar, fechaLarga, hhmm,
   normalizarDescripcion, normalizarFecha,
 } from './sanear.ts';
 import { confirmarPlan, generarPlan, sincronizarAvisosDeFechaLimite } from './plan-service.ts';
 import { leerAgendaDeDia, leerCargaSemanal } from './db.ts';
-import { leerEventosActivos, sincronizarAvisosDeEventos } from './event-service.ts';
-import { diasEntre, proximaOcurrencia } from './events.ts';
 import { enviarMensaje } from './telegram.ts';
 import { notaDeFrescura } from './gcal.ts';
 import { leerEstadoSync } from './gcal-service.ts';
@@ -123,20 +121,31 @@ export function seccionPlaneacion(nombre: string): string {
   en una fecha y que él no elige cuándo: un cumpleaños, una cita médica, una
   reunión puntual, el pago del arriendo. Si tiene sentido preguntar «¿cuánto te
   toma?», es tarea y va con crear_tarea. Si solo tiene sentido preguntar
-  «¿cuándo es?», es evento y va con crear_evento.
-- Un evento con hora le bloquea ese rato: ya no le agendo estudio encima y esa
-  hora cuenta como día comprometido. Uno sin hora —un cumpleaños— solo avisa y
-  no le quita tiempo. Pregunta la hora solo si de verdad la tiene.
-- Los avisos de un evento no se configuran: le escribo una semana antes, el día
-  anterior, y el mismo día en el resumen de la mañana; y media hora antes si
-  tiene hora. No le ofrezcas elegir cuándo avisarle ni le prometas otro horario.
-- repetir es 'anual' para cumpleaños y aniversarios, 'mensual' para lo que cae
-  cada mes, y 'no' para lo que pasa una sola vez. Lo que se repite cada SEMANA
-  no es un evento: es parte de su horario fijo y ahí no lo registres.
-- Si algo mensual cae 29, 30 o 31, en los meses que no tienen ese día lo aviso
-  el último día del mes. Dilo así si pregunta; no se salta ningún mes.
-- Cuando pregunte qué fechas vienen, qué se le viene esta semana o si se le
-  olvida algo, usa listar_eventos. listar_tareas no sabe de fechas.
+  «¿cuándo es?», es evento y va a su Google Calendar con
+  crear_evento_calendario. Regla corta: lo que ocurre en una fecha o se repite
+  va al calendario de Google; lo que consume horas de estudio es tarea.
+- Su Google Calendar es la agenda de verdad: lo que él agregue allá a mano
+  también lo ves y lo respetas al planificar.
+- Un evento con hora le bloquea ese rato: ya no le agendo estudio encima. Uno
+  de todo el día —un cumpleaños— solo avisa y no le quita tiempo. Pregunta la
+  hora solo si de verdad la tiene; si no la dice, es de todo el día.
+- Los avisos los manda Google, en su celular: por defecto 30 minutos antes y
+  al empezar si tiene hora, y el día anterior a las 7 de la noche si es de
+  todo el día. Si pide otros («avísame un día antes»), pásalos en avisos_min.
+- repetir: 'anual' para cumpleaños y aniversarios, 'mensual' para lo que cae
+  cada mes, 'quincenal' para cada quince días, 'semanal', 'diaria', o 'no'.
+  Si dice hasta cuándo, ponlo en hasta.
+- Google se salta los meses que no tienen el día de una serie mensual: algo el
+  31 no sale en febrero ni en abril. Si pide un 29, 30 o 31 cada mes, díselo y
+  sugiere otro día.
+- Para el horario de clases del semestre usa cargar_horario: una serie semanal
+  por clase, con las fechas de inicio y fin del semestre.
+- Cuando pregunte qué tiene en unas fechas, qué se le viene o si se le olvida
+  algo, usa listar_calendario. listar_tareas no sabe de fechas.
+- Para cambiar o mover un evento usa modificar_evento_calendario con el
+  event_id que te dio listar_calendario. Solo puedes tocar lo que creaste tú,
+  salvo que ${nombre} haya nombrado ese evento en su frase.
+- NUNCA digas que lo agregaste o cambiaste si la herramienta no devolvió ok.
 - No confirmes el plan por tu cuenta: propón y deja que ${nombre} acepte.`;
 }
 
@@ -369,23 +378,8 @@ async function buscarPorTitulo(
   });
 }
 
-/** Lo mismo, sobre `events`. Las archivadas no se tocan: ya se cancelaron. */
-async function buscarEventoPorTitulo(
-  sb: SupabaseClient,
-  titulo: string,
-  columnas = 'id, titulo',
-): Promise<Hallazgo> {
-  return buscarUno(sb, {
-    tabla: 'events',
-    quees: 'fecha',
-    titulo,
-    columnas,
-    estados: ['activo'],
-  });
-}
-
 /**
- * El núcleo compartido por las dos búsquedas anteriores.
+ * El núcleo de la búsqueda por título.
  *
  * Existe para que tareas y eventos resuelvan la ambigüedad EXACTAMENTE igual:
  * si «completar cálculo» pregunta cuál de las dos, «cancela la cita» también
@@ -935,299 +929,6 @@ export function crearHerramientas(
             })),
             ...(riesgo ? { riesgo_de_esta_tarea: riesgo } : {}),
           },
-        };
-      },
-    },
-
-    {
-      nombre: 'crear_evento',
-      descripcion:
-        'Registra algo que OCURRE en una fecha y que Ethian no elige cuándo: ' +
-        'un cumpleaños, un aniversario, una cita, una reunión puntual, un pago. ' +
-        'No es una tarea: no consume horas de estudio ni se reparte en bloques.',
-      parametros: {
-        type: 'object',
-        properties: {
-          titulo: {
-            type: 'string',
-            description: 'De qué es la fecha, en pocas palabras. ' +
-              '«Cumpleaños de mamá», «Cita odontólogo», «Pago del arriendo».',
-          },
-          fecha: {
-            type: 'string',
-            description:
-              'Fecha civil YYYY-MM-DD, SIN hora y SIN zona horaria. Si se ' +
-              'repite, la fecha de la PRÓXIMA vez. Ejemplo: 2026-12-24',
-          },
-          hora: {
-            type: 'string',
-            description:
-              'HH:MM en 24 horas, SOLO si el compromiso tiene hora concreta. ' +
-              'Si la tiene, le bloqueo ese rato y ya no le agendo estudio ' +
-              'encima. Un cumpleaños NO lleva hora: omítela.',
-          },
-          duracion_min: {
-            type: 'integer',
-            description: 'Cuánto dura, solo si lleva hora. Si no lo dice, una hora.',
-          },
-          repetir: {
-            type: 'string',
-            enum: ['no', 'mensual', 'anual'],
-            description:
-              'anual para cumpleaños y aniversarios; mensual para lo que cae ' +
-              'cada mes, como un pago; no (por defecto) para algo que pasa una ' +
-              'sola vez. Lo que se repite cada SEMANA no va aquí.',
-          },
-          tipo: {
-            type: 'string',
-            enum: ['cumpleanos', 'aniversario', 'cita', 'reunion', 'pago', 'compromiso'],
-          },
-          contexto: {
-            type: 'string',
-            description:
-              'La universidad o uno de sus trabajos, si aplica. Omitir si es personal.',
-          },
-          descripcion: {
-            type: 'string',
-            description:
-              'Detalles que Ethian dé, con sus palabras. Si no dio, omite este campo.',
-          },
-        },
-        required: ['titulo', 'fecha'],
-      },
-      async ejecutar(a) {
-        const { fecha, ...resto } = normalizarEvento(a, tz);
-        if (!resto.titulo) return { error: 'La fecha necesita un título.' };
-        if (!fecha) {
-          return { error: 'No entendí la fecha. Dímela como YYYY-MM-DD.' };
-        }
-        const fila = { ...resto, fecha };
-
-        // Idempotencia, por el mismo motivo que en crear_tarea: el modelo
-        // puede llamar a esto una vez por ronda sin reconocer que ya funcionó.
-        const yaExiste = await buscarEventoEquivalente(sb, fila);
-        if (yaExiste) {
-          return {
-            ya_existia: yaExiste,
-            aviso: 'Esa fecha ya estaba registrada; no se creó otra copia.',
-          };
-        }
-
-        const { data, error } = await sb.from('events').insert({
-          ...fila,
-          context_id: await idContexto(sb, a.contexto as string | undefined),
-        }).select('id, titulo, tipo, fecha, hora_inicio, duracion_min, repetir')
-          .single();
-
-        if (error) throw new Error(error.message);
-
-        const avisos = await sincronizarAvisosDeEventos(sb);
-
-        // Solo si ocupa tiempo: acabar de bloquear un rato y dejar el
-        // dashboard con un bloque de estudio encima es el mismo fallo que
-        // arregló 0005. Mover un cumpleaños no cambia ningún hueco, y
-        // replanificar por gusto borra las sugerencias sin aceptar.
-        const plan = fila.hora_inicio ? await generarPlan(sb) : null;
-
-        return {
-          creado: {
-            ...data,
-            cuando: fechaLarga(`${fila.fecha}T12:00:00Z`, tz),
-            hora: fila.hora_inicio?.slice(0, 5) ?? null,
-            todo_el_dia: !fila.hora_inicio,
-          },
-          avisos_programados: avisos,
-          ...(plan ? { plan: { resumen: plan.resumen } } : {}),
-        };
-      },
-    },
-
-    {
-      nombre: 'listar_eventos',
-      descripcion:
-        'Las fechas y compromisos que vienen: cumpleaños, citas, pagos, ' +
-        'aniversarios. Úsala cuando pregunte qué se le viene, qué fechas ' +
-        'importantes hay o si se le olvida algo. listar_tareas no sabe de esto.',
-      parametros: {
-        type: 'object',
-        properties: {
-          dias: {
-            type: 'integer',
-            description: 'Cuántos días hacia adelante mirar. Por defecto 30.',
-          },
-          tipo: {
-            type: 'string',
-            description: 'Filtrar por un tipo concreto: cumpleanos, pago, cita…',
-          },
-        },
-      },
-      async ejecutar(a) {
-        const ventana = Math.max(1, Math.min(400, (a.dias as number) ?? 30));
-        const filtro = typeof a.tipo === 'string' ? a.tipo.toLowerCase() : null;
-
-        const eventos = await leerEventosActivos(sb);
-        const hoy = diaDeHoy(tz);
-
-        const proximos = eventos
-          .filter((e) => !filtro || e.tipo === filtro)
-          .map((e) => ({ e, o: proximaOcurrencia(e, hoy) }))
-          .filter((x) => x.o && diasEntre(hoy, x.o.dia) <= ventana)
-          .sort((x, y) => x.o!.dia.localeCompare(y.o!.dia));
-
-        return {
-          zona: tz,
-          eventos: proximos.map(({ e, o }) => ({
-            titulo: e.titulo,
-            tipo: e.tipo,
-            // Ningún timestamp crudo sale hacia el modelo: ya viene legible.
-            cuando: fechaLarga(`${o!.dia}T12:00:00Z`, tz),
-            faltan_dias: diasEntre(hoy, o!.dia),
-            hora: e.hora_inicio?.slice(0, 5) ?? null,
-            todo_el_dia: !e.hora_inicio,
-            repite: e.repetir,
-            nota: e.descripcion ?? null,
-          })),
-        };
-      },
-    },
-
-    {
-      nombre: 'actualizar_evento',
-      descripcion:
-        'Cambia los datos de una fecha o compromiso que ya existe: moverla de ' +
-        'día, ponerle o quitarle hora, cambiar cada cuánto se repite.',
-      parametros: {
-        type: 'object',
-        properties: {
-          titulo: { type: 'string', description: 'Cuál cambiar, por su título actual.' },
-          nuevo_titulo: { type: 'string' },
-          fecha: { type: 'string', description: 'Nueva fecha civil YYYY-MM-DD.' },
-          hora: { type: 'string', description: 'Nueva hora HH:MM en 24 horas.' },
-          quitar_hora: {
-            type: 'boolean',
-            description: 'true si deja de tener hora fija y pasa a ser de todo el día.',
-          },
-          duracion_min: { type: 'integer' },
-          repetir: { type: 'string', enum: ['no', 'mensual', 'anual'] },
-          contexto: { type: 'string' },
-          descripcion: { type: 'string' },
-        },
-        required: ['titulo'],
-      },
-      async ejecutar(a) {
-        const hallazgo = await buscarEventoPorTitulo(
-          sb, String(a.titulo ?? ''),
-          'id, titulo, fecha, hora_inicio, duracion_min, repetir',
-        );
-        if (!hallazgo.ok) return hallazgo.respuesta;
-        const actual = hallazgo.tarea;
-
-        const parche: Record<string, unknown> = {};
-        const cambios: string[] = [];
-
-        const nuevoTitulo = String(a.nuevo_titulo ?? '').trim();
-        if (nuevoTitulo) { parche.titulo = nuevoTitulo.slice(0, 200); cambios.push('título'); }
-
-        const fecha = normalizarFechaCivil(a.fecha, tz);
-        if (fecha) { parche.fecha = fecha; cambios.push('fecha'); }
-
-        // quitar_hora gana sobre hora: es una intención explícita, y si el
-        // modelo manda las dos es que se contradijo.
-        if (a.quitar_hora === true) {
-          parche.hora_inicio = null;
-          parche.duracion_min = null;
-          cambios.push('pasa a ser de todo el día');
-        } else {
-          const hora = normalizarHora(a.hora);
-          if (hora) {
-            parche.hora_inicio = hora;
-            // El CHECK las quiere juntas: si no tenía duración, una hora.
-            parche.duracion_min = normalizarDuracionEvento(a.duracion_min)
-              ?? actual.duracion_min ?? 60;
-            cambios.push('hora');
-          } else {
-            const dur = normalizarDuracionEvento(a.duracion_min);
-            // Sin hora_inicio, una duración suelta violaría el CHECK.
-            if (dur !== null && (actual.hora_inicio || parche.hora_inicio)) {
-              parche.duracion_min = dur;
-              cambios.push('duración');
-            }
-          }
-        }
-
-        const repetir = String(a.repetir ?? '').toLowerCase();
-        if (REPETICIONES.has(repetir)) { parche.repetir = repetir; cambios.push('repetición'); }
-
-        const desc = normalizarDescripcion(a.descripcion);
-        if (desc) { parche.descripcion = desc; cambios.push('nota'); }
-
-        if (typeof a.contexto === 'string') {
-          parche.context_id = await idContexto(sb, a.contexto);
-          cambios.push('contexto');
-        }
-
-        if (!cambios.length) return { error: 'No me dijiste qué cambiar.' };
-
-        const { data, error } = await sb
-          .from('events').update(parche).eq('id', actual.id)
-          .select('id, titulo, fecha, hora_inicio, duracion_min, repetir')
-          .single();
-        if (error) throw new Error(error.message);
-
-        const avisos = await sincronizarAvisosDeEventos(sb);
-
-        // Solo si ocupa tiempo ahora o lo ocupaba antes: en cualquier otro
-        // caso los huecos no cambiaron y replanificar borraría las
-        // sugerencias que Ethian estaba a punto de aceptar.
-        const tocaElTiempo = Boolean(actual.hora_inicio) || Boolean(data.hora_inicio);
-        const plan = tocaElTiempo ? await generarPlan(sb) : null;
-
-        return {
-          aplicado: {
-            evento: {
-              ...data,
-              cuando: fechaLarga(`${data.fecha}T12:00:00Z`, tz),
-              hora: data.hora_inicio?.slice(0, 5) ?? null,
-            },
-            cambios,
-          },
-          avisos_programados: avisos,
-          ...(plan ? { plan: { resumen: plan.resumen } } : {}),
-        };
-      },
-    },
-
-    {
-      nombre: 'borrar_evento',
-      descripcion:
-        'Cancela una fecha o compromiso: deja de avisar de ella y libera su ' +
-        'hueco si lo tenía. Úsala cuando Ethian diga que se canceló o que ya no va.',
-      parametros: {
-        type: 'object',
-        properties: {
-          titulo: { type: 'string', description: 'Cuál cancelar, por su título.' },
-        },
-        required: ['titulo'],
-      },
-      async ejecutar(a) {
-        const hallazgo = await buscarEventoPorTitulo(
-          sb, String(a.titulo ?? ''), 'id, titulo, hora_inicio',
-        );
-        if (!hallazgo.ok) return hallazgo.respuesta;
-
-        // Se archiva, no se borra: un delete arrastraría por cascada el
-        // historial de avisos ya enviados, y deshacer un «bórralo» mal
-        // entendido sería imposible. El trigger events_limpiar_al_archivar
-        // se encarga de callar los avisos pendientes.
-        const { error } = await sb
-          .from('events').update({ estado: 'archivado' }).eq('id', hallazgo.tarea.id);
-        if (error) throw new Error(error.message);
-
-        const plan = hallazgo.tarea.hora_inicio ? await generarPlan(sb) : null;
-
-        return {
-          archivado: hallazgo.tarea.titulo,
-          ...(plan ? { plan: { resumen: plan.resumen } } : {}),
         };
       },
     },

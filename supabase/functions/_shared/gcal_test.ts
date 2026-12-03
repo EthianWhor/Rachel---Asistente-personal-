@@ -16,7 +16,8 @@ import assert from 'node:assert/strict';
 
 import {
   agruparSeries, avisosPorDefecto, construirCuerpoEvento, construirRrule,
-  debeAvisarFalla, mapearEvento, notaDeFrescura, rruleConHasta,
+  cuerpoDeCambios, debeAvisarFalla, mapearEvento, minutosEntre, notaDeFrescura,
+  primeraFechaConDia, puedeModificar, rruleConHasta, validarEntrada,
   type FilaOcurrencia,
 } from './gcal.ts';
 
@@ -202,4 +203,82 @@ test('frescura', () => {
 test('la falla se avisa una sola vez', () => {
   assert.equal(debeAvisarFalla(false), true);
   assert.equal(debeAvisarFalla(true), false);
+});
+
+/* ═══════════════ Herramientas de escritura ═══════════════ */
+
+test('validarEntrada: cumpleaños sin hora queda de todo el día, anual', () => {
+  const r = validarEntrada({ titulo: ' Cumple Juan ', fecha: '2027-03-14', repetir: 'anual' });
+  assert.ok(r.ok);
+  assert.deepEqual(r.entrada, {
+    titulo: 'Cumple Juan', descripcion: null, fecha: '2027-03-14', hora_inicio: null,
+    duracion_min: null, repetir: 'anual', hasta: null, avisos_min: null,
+  });
+});
+
+test('validarEntrada: con hora y sin duración dura una hora', () => {
+  const r = validarEntrada({ titulo: 'Arriendo', fecha: '2027-01-05', hora_inicio: '8:00', repetir: 'mensual' });
+  assert.ok(r.ok);
+  assert.equal(r.entrada.hora_inicio, '08:00');
+  assert.equal(r.entrada.duracion_min, 60);
+});
+
+test('validarEntrada: rechaza fecha, hora, repetición y fin inválidos', () => {
+  assert.equal(validarEntrada({ titulo: 'x', fecha: 'mañana' }).ok, false);
+  assert.equal(validarEntrada({ titulo: 'x', fecha: '2027-01-05', hora_inicio: '25:00' }).ok, false);
+  assert.equal(validarEntrada({ titulo: 'x', fecha: '2027-01-05', repetir: 'cada rato' }).ok, false);
+  assert.equal(validarEntrada({ titulo: 'x', fecha: '2027-01-05', repetir: 'semanal', hasta: '2027-01-01' }).ok, false);
+  assert.equal(validarEntrada({ titulo: '', fecha: '2027-01-05' }).ok, false);
+});
+
+test('validarEntrada: avisos se acotan, se deduplican y van como máximo cinco', () => {
+  const r = validarEntrada({ titulo: 'x', fecha: '2027-01-05', avisos_min: [1440, 1440, -5, 99999, 30, 10, 5, 0] });
+  assert.ok(r.ok);
+  assert.deepEqual(r.entrada.avisos_min, [1440, 0, 40320, 30, 10]);
+});
+
+test('primeraFechaConDia: el primer lunes desde un jueves', () => {
+  assert.equal(primeraFechaConDia('2027-01-14', 1), '2027-01-18');   // jueves → lunes
+  assert.equal(primeraFechaConDia('2027-01-18', 1), '2027-01-18');   // ya es lunes
+  assert.equal(primeraFechaConDia('2027-01-14', 0), '2027-01-17');   // domingo
+});
+
+test('minutosEntre: normal y pasando la medianoche', () => {
+  assert.equal(minutosEntre('07:00', '09:00'), 120);
+  assert.equal(minutosEntre('22:00', '01:00'), 180);
+  assert.equal(minutosEntre('09:00', '09:00'), null);
+});
+
+test('puedeModificar: solo lo de Rachel, salvo que lo nombre', () => {
+  assert.equal(puedeModificar(true, false), true);
+  assert.equal(puedeModificar(false, false), false);
+  assert.equal(puedeModificar(false, true), true);
+});
+
+const ACTUAL: FilaOcurrencia = {
+  calendar_id: 'c', event_id: 'e', serie_id: null, titulo: 'Clase', descripcion: null,
+  inicio: '2027-01-18T12:00:00.000Z', fin: '2027-01-18T14:00:00.000Z',   // 07:00-09:00 local
+  todo_el_dia: false, ocupa: true, creado_por_rachel: false,
+};
+
+test('cuerpoDeCambios: solo el título no toca las horas ni la marca', () => {
+  const c = cuerpoDeCambios(ACTUAL, { titulo: 'Clase nueva' }, TZ);
+  assert.deepEqual(c, { summary: 'Clase nueva' });
+});
+
+test('cuerpoDeCambios: cambiar la hora conserva fecha y duración', () => {
+  const c = cuerpoDeCambios(ACTUAL, { hora_inicio: '10:00' }, TZ) as Record<string, any>;
+  assert.deepEqual(c.start, { dateTime: '2027-01-18T10:00:00', timeZone: TZ });
+  assert.deepEqual(c.end, { dateTime: '2027-01-18T12:00:00', timeZone: TZ });
+  assert.equal(c.extendedProperties, undefined);
+  assert.equal(c.recurrence, undefined);
+});
+
+test('cuerpoDeCambios: avisos nuevos', () => {
+  const c = cuerpoDeCambios(ACTUAL, { avisos_min: [1440] }, TZ) as Record<string, any>;
+  assert.deepEqual(c.reminders, { useDefault: false, overrides: [{ method: 'popup', minutes: 1440 }] });
+});
+
+test('cuerpoDeCambios: hora inválida se rechaza', () => {
+  assert.throws(() => cuerpoDeCambios(ACTUAL, { hora_inicio: '7pm' }, TZ));
 });

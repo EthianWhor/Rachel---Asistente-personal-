@@ -213,6 +213,160 @@ export function rruleConHasta(
   });
 }
 
+/* ═══════════════ Lo que pide el modelo ═══════════════ */
+
+const REPETICIONES: Repetir[] = ['no', 'diaria', 'semanal', 'quincenal', 'mensual', 'anual'];
+
+/** Google admite hasta 4 semanas de anticipación y 5 avisos por evento. */
+const MAX_AVISO_MIN = 40_320;
+const MAX_AVISOS = 5;
+
+const esFecha = (v: unknown): v is string =>
+  typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) &&
+  !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) &&
+  new Date(`${v}T00:00:00Z`).toISOString().startsWith(v);   // descarta 2027-02-31
+
+/** 'H:MM' o 'HH:MM' → 'HH:MM'; null si no es una hora del día. */
+function normalizarHora(v: unknown): string | null {
+  const m = typeof v === 'string' ? /^(\d{1,2}):(\d{2})$/.exec(v.trim()) : null;
+  if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) return null;
+  return `${m[1].padStart(2, '0')}:${m[2]}`;
+}
+
+export type Validacion =
+  | { ok: true; entrada: EntradaEvento }
+  | { ok: false; motivo: string };
+
+/**
+ * Lo que manda el modelo, revisado antes de tocar Google. El modelo se
+ * equivoca con fechas ("mañana") y horas ("7pm"): mejor un error claro que
+ * pueda corregir que un evento en el día equivocado.
+ */
+export function validarEntrada(a: Record<string, unknown>): Validacion {
+  const titulo = typeof a.titulo === 'string' ? a.titulo.trim().slice(0, 200) : '';
+  if (!titulo) return { ok: false, motivo: 'Falta el título.' };
+  if (!esFecha(a.fecha)) return { ok: false, motivo: 'La fecha va como AAAA-MM-DD.' };
+
+  let hora: string | null = null;
+  if (a.hora_inicio != null && a.hora_inicio !== '') {
+    hora = normalizarHora(a.hora_inicio);
+    if (!hora) return { ok: false, motivo: 'La hora va como HH:MM, en 24 horas.' };
+  }
+
+  let duracion: number | null = null;
+  if (hora) {
+    const d = a.duracion_min == null ? 60 : Number(a.duracion_min);
+    if (!Number.isFinite(d) || d < 5 || d > 1440) {
+      return { ok: false, motivo: 'La duración va entre 5 y 1440 minutos.' };
+    }
+    duracion = Math.round(d);
+  }
+
+  const repetir = (a.repetir ?? 'no') as Repetir;
+  if (!REPETICIONES.includes(repetir)) {
+    return { ok: false, motivo: `repetir debe ser uno de: ${REPETICIONES.join(', ')}.` };
+  }
+
+  let hasta: string | null = null;
+  if (a.hasta != null && a.hasta !== '') {
+    if (!esFecha(a.hasta)) return { ok: false, motivo: 'hasta va como AAAA-MM-DD.' };
+    if (a.hasta < a.fecha) return { ok: false, motivo: 'hasta no puede ser antes de la fecha.' };
+    hasta = repetir === 'no' ? null : a.hasta;
+  }
+
+  let avisos: number[] | null = null;
+  if (Array.isArray(a.avisos_min)) {
+    const vistos = new Set<number>();
+    for (const v of a.avisos_min) {
+      const n = Number(v);
+      if (!Number.isFinite(n)) continue;
+      vistos.add(Math.min(MAX_AVISO_MIN, Math.max(0, Math.round(n))));
+    }
+    avisos = [...vistos].slice(0, MAX_AVISOS);
+  }
+
+  const descripcion = typeof a.descripcion === 'string' && a.descripcion.trim()
+    ? a.descripcion.trim().slice(0, 2000) : null;
+
+  return {
+    ok: true,
+    entrada: {
+      titulo, descripcion, fecha: a.fecha, hora_inicio: hora, duracion_min: duracion,
+      repetir, hasta, avisos_min: avisos,
+    },
+  };
+}
+
+/** La primera fecha ≥ `desde` que cae en `diaSemana` (0 = domingo). */
+export function primeraFechaConDia(desde: string, diaSemana: number): string {
+  const [a, m, d] = desde.split('-').map(Number);
+  const dia = new Date(Date.UTC(a, m - 1, d)).getUTCDay();
+  return sumarDias(desde, (diaSemana - dia + 7) % 7);
+}
+
+/** Minutos de `ini` a `fin` ('HH:MM'); si `fin` es menor, cruza la medianoche. */
+export function minutosEntre(ini: string, fin: string): number | null {
+  const a = normalizarHora(ini);
+  const b = normalizarHora(fin);
+  if (!a || !b) return null;
+  const min = (h: string) => Number(h.slice(0, 2)) * 60 + Number(h.slice(3));
+  const diff = (min(b) - min(a) + 1440) % 1440;
+  return diff || null;
+}
+
+/** Rachel solo toca lo suyo, salvo que Ethian nombre el evento. */
+export function puedeModificar(creadoPorRachel: boolean, nombradoExplicitamente: boolean): boolean {
+  return creadoPorRachel || nombradoExplicitamente;
+}
+
+export interface CambiosEvento {
+  titulo?: string;
+  descripcion?: string;
+  fecha?: string;
+  hora_inicio?: string;
+  duracion_min?: number;
+  avisos_min?: number[];
+}
+
+/**
+ * El PATCH para Google a partir del evento actual y lo que cambia.
+ *
+ * Solo lleva lo que cambió. Nunca toca `extendedProperties`: firmar como de
+ * Rachel un evento de Ethian le daría permiso para tocarlo después sin que lo
+ * nombre. Tampoco la repetición: acortar una serie es cerrarla, y eso pide
+ * confirmación con botones.
+ *
+ * Lanza un Error con un motivo legible si los cambios no son válidos.
+ */
+export function cuerpoDeCambios(
+  actual: FilaOcurrencia, cambios: CambiosEvento, tz: string,
+): Record<string, unknown> {
+  const ini = new Date(actual.inicio);
+  const cambiaHorario = cambios.fecha != null || cambios.hora_inicio != null || cambios.duracion_min != null;
+
+  const v = validarEntrada({
+    titulo: cambios.titulo ?? actual.titulo,
+    fecha: cambios.fecha ?? fechaLocal(ini, tz),
+    hora_inicio: cambios.hora_inicio ?? (actual.todo_el_dia ? null : horaLocal(ini, tz)),
+    duracion_min: cambios.duracion_min ?? (actual.todo_el_dia
+      ? null
+      : Math.round((Date.parse(actual.fin) - ini.getTime()) / 60_000)),
+    avisos_min: cambios.avisos_min,
+  });
+  if (!v.ok) throw new Error(v.motivo);
+
+  const completo = construirCuerpoEvento(v.entrada, tz);
+  const patch: Record<string, unknown> = {};
+  if (cambios.titulo != null) patch.summary = v.entrada.titulo;
+  if (cambios.descripcion != null) patch.description = cambios.descripcion.trim().slice(0, 2000);
+  if (cambiaHorario) {
+    patch.start = completo.start;
+    patch.end = completo.end;
+  }
+  if (cambios.avisos_min != null) patch.reminders = completo.reminders;
+  return patch;
+}
+
 /* ═══════════════ Series candidatas a cerrar ═══════════════ */
 
 /**
