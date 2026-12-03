@@ -397,6 +397,26 @@ export function agruparSeries(filas: FilaOcurrencia[], ahora: Date, tz: string):
     .sort((x, y) => x.dia_semana - y.dia_semana || x.hora.localeCompare(y.hora));
 }
 
+/* ═══════════════ Propuestas ═══════════════ */
+
+const html = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+/**
+ * El mensaje de Telegram que acompaña a los botones. Dice exactamente qué va a
+ * pasar: es lo único que Ethian lee antes de pulsar ✅.
+ */
+export function textoPropuesta(
+  accion: 'cerrar' | 'borrar', titulos: string[], ultimoDia: string | null, serie = false,
+): string {
+  const lista = titulos.map((t) => `• ${html(t)}`).join('\n');
+  if (accion === 'cerrar') {
+    const n = titulos.length;
+    return `📅 <b>Cerrar ${n} ${n === 1 ? 'serie' : 'series'}</b>, la última vez el ${ultimoDia}:\n` +
+      `${lista}\n\nLo que ya pasó no se borra: solo dejan de repetirse.`;
+  }
+  return `🗑 <b>Borrar de tu Google Calendar</b>${serie ? ' (toda la serie)' : ''}:\n${lista}`;
+}
+
 /* ═══════════════ Salud de la sincronización ═══════════════ */
 
 /** Null si el espejo está al día; si no, la frase que Rachel debe decir. */

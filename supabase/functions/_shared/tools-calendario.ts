@@ -19,13 +19,17 @@ import type { SupabaseClient } from 'npm:@supabase/supabase-js@2';
 import type { Herramienta } from './gemini.ts';
 import { crearEvento, ErrorGoogleAuth, leerEvento, modificarEvento } from './google.ts';
 import {
-  construirCuerpoEvento, cuerpoDeCambios, mapearEvento, minutosEntre,
-  notaDeFrescura, primeraFechaConDia, puedeModificar, validarEntrada,
+  agruparSeries, construirCuerpoEvento, cuerpoDeCambios, mapearEvento, minutosEntre,
+  notaDeFrescura, primeraFechaConDia, puedeModificar, textoPropuesta, validarEntrada,
   type CambiosEvento, type EntradaEvento, type EventoGoogle, type FilaOcurrencia,
 } from './gcal.ts';
-import { leerEstadoSync, refrescarSerie } from './gcal-service.ts';
+import {
+  leerEstadoSync, refrescarSerie, type PayloadBorrar, type PayloadCerrar,
+} from './gcal-service.ts';
+import { leerAjustes } from './db.ts';
 import { aInstante } from './planner.ts';
 import { fechaLarga, hhmm } from './sanear.ts';
+import { enviarMensaje } from './telegram.ts';
 
 const CALENDARIO = 'primary';
 const MAX_DIAS_LISTA = 60;
@@ -59,6 +63,31 @@ function calendarioDe(ev: EventoGoogle & { organizer?: { email?: string } }): st
 async function refrescar(sb: SupabaseClient, cal: string, id: string): Promise<void> {
   await refrescarSerie(sb, cal, id).catch((e) =>
     console.warn('[calendario] refresco del espejo:', (e as Error).message));
+}
+
+/**
+ * Guarda la propuesta y manda por Telegram el mensaje con ✅ y ✖️. Nada se
+ * toca en Google hasta que Ethian pulse ✅ (ver `aplicarPropuesta`).
+ */
+async function proponer(
+  sb: SupabaseClient, accion: 'cerrar' | 'borrar', payload: PayloadCerrar | PayloadBorrar, texto: string,
+): Promise<Record<string, unknown>> {
+  const { telegram_chat_id } = await leerAjustes(sb);
+  if (!telegram_chat_id) {
+    return { ok: false, motivo: 'Telegram no está configurado: no tengo dónde pedir la confirmación.' };
+  }
+  const { data, error } = await sb.from('gcal_propuestas')
+    .insert({ accion, payload }).select('id').single();
+  if (error) return { ok: false, motivo: error.message };
+
+  await enviarMensaje(telegram_chat_id, texto, [[
+    { texto: accion === 'cerrar' ? '✅ Cerrar' : '✅ Borrar', dato: `gp:${data.id}` },
+    { texto: '✖️ Cancelar', dato: `gx:${data.id}` },
+  ]]);
+  return {
+    ok: true, propuesta_id: data.id, enviada: true,
+    nota: 'Aún NO se ha hecho: espera a que Ethian pulse ✅ en el mensaje de Telegram.',
+  };
 }
 
 /** Frase corta de lo creado, para que el modelo no tenga que inventarla. */
@@ -299,6 +328,112 @@ export function crearHerramientasCalendario(sb: SupabaseClient, tz: string): Her
         } catch (e) {
           return { ok: false, motivo: motivoDe(e) };
         }
+      },
+    },
+
+    {
+      nombre: 'series_activas',
+      descripcion:
+        'Las series que siguen repitiéndose y ocupan tiempo (clases, turnos), ' +
+        'una por serie. Úsala para limpiar el semestre: muéstraselas y pregunta ' +
+        'cuáles terminaron y cuándo fue la última vez.',
+      parametros: { type: 'object', properties: {} },
+      async ejecutar() {
+        const { data, error } = await sb.from('gcal_ocurrencias')
+          .select('calendar_id, event_id, serie_id, titulo, descripcion, inicio, fin, todo_el_dia, ocupa, creado_por_rachel')
+          .not('serie_id', 'is', null)
+          .gt('inicio', new Date().toISOString());
+        if (error) throw new Error(error.message);
+        return {
+          series: agruparSeries((data ?? []) as FilaOcurrencia[], new Date(), tz).map((s) => ({
+            serie_id: s.serie_id,
+            titulo: s.titulo,
+            dia: DIAS[s.dia_semana],
+            hora: s.hora,
+            proxima: fechaLarga(s.proxima, tz),
+            creado_por_rachel: s.creado_por_rachel,
+          })),
+        };
+      },
+    },
+
+    {
+      nombre: 'proponer_cerrar_series',
+      descripcion:
+        'Propone que unas series dejen de repetirse después de un día (p. ej. ' +
+        'las clases del semestre que terminó). No borra lo que ya pasó. Le ' +
+        'manda a Ethian un mensaje con botones; NADA cambia hasta que pulse ✅.',
+      parametros: {
+        type: 'object',
+        properties: {
+          serie_ids: { type: 'array', items: { type: 'string' }, description: 'De series_activas.' },
+          ultimo_dia: { type: 'string', description: 'Último día que ocurren, AAAA-MM-DD (incluido).' },
+        },
+        required: ['serie_ids', 'ultimo_dia'],
+      },
+      async ejecutar(a) {
+        const ultimo = String(a.ultimo_dia ?? '');
+        if (!validarEntrada({ titulo: 'x', fecha: ultimo }).ok) {
+          return { ok: false, motivo: 'ultimo_dia va como AAAA-MM-DD.' };
+        }
+        const ids = Array.isArray(a.serie_ids) ? [...new Set(a.serie_ids.map(String))] : [];
+        if (!ids.length) return { ok: false, motivo: 'No llegó ninguna serie.' };
+
+        const { data, error } = await sb.from('gcal_ocurrencias')
+          .select('serie_id, calendar_id, titulo')
+          .in('serie_id', ids);
+        if (error) throw new Error(error.message);
+        const porSerie = new Map<string, { serie_id: string; calendar_id: string; titulo: string }>();
+        for (const f of data ?? []) porSerie.set(f.serie_id, f);
+        const series = ids.map((id) => porSerie.get(id)).filter((s) => s !== undefined);
+        const desconocidas = ids.filter((id) => !porSerie.has(id));
+        if (!series.length) return { ok: false, motivo: 'no_encontrado', desconocidas };
+
+        const r = await proponer(sb, 'cerrar', { ultimo_dia: ultimo, series },
+          textoPropuesta('cerrar', series.map((s) => s.titulo), ultimo));
+        return desconocidas.length ? { ...r, desconocidas } : r;
+      },
+    },
+
+    {
+      nombre: 'proponer_borrar_evento',
+      descripcion:
+        'Propone borrar un evento de su Google Calendar (una vez, o toda la ' +
+        'serie con serie=true). Le manda un mensaje con botones; NADA se borra ' +
+        'hasta que pulse ✅. Para que una serie solo deje de repetirse, usa ' +
+        'proponer_cerrar_series: conserva lo que ya pasó.',
+      parametros: {
+        type: 'object',
+        properties: {
+          event_id: { type: 'string', description: 'El event_id que dio listar_calendario.' },
+          serie: { type: 'boolean', description: 'true = borrar toda la serie.' },
+          nombrado_explicitamente: {
+            type: 'boolean',
+            description: 'true SOLO si Ethian nombró este evento en su frase. Nunca lo deduzcas.',
+          },
+        },
+        required: ['event_id'],
+      },
+      async ejecutar(a) {
+        const { data: fila } = await sb.from('gcal_ocurrencias')
+          .select('calendar_id, event_id, serie_id, titulo, inicio, creado_por_rachel')
+          .eq('event_id', String(a.event_id ?? ''))
+          .maybeSingle();
+        if (!fila) return { ok: false, motivo: 'no_encontrado' };
+        if (!puedeModificar(fila.creado_por_rachel, a.nombrado_explicitamente === true)) {
+          return { ok: false, motivo: 'no_creado_por_rachel' };
+        }
+
+        // Una sola ocurrencia lleva su fecha en el mensaje: «Gimnasio» a secas
+        // no dice cuál de todas se va a borrar.
+        const serie = a.serie === true && Boolean(fila.serie_id);
+        const payload: PayloadBorrar = {
+          calendar_id: fila.calendar_id,
+          event_id: serie ? fila.serie_id : fila.event_id,
+          titulo: serie ? fila.titulo : `${fila.titulo} (${fechaLarga(fila.inicio, tz)})`,
+          serie,
+        };
+        return await proponer(sb, 'borrar', payload, textoPropuesta('borrar', [payload.titulo], null, serie));
       },
     },
   ];

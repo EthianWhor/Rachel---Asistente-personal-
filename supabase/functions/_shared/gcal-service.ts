@@ -12,9 +12,12 @@
 
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2';
 import {
-  ErrorGoogleAuth, leerEvento, listarCalendarios, listarEventos, listarInstancias,
+  borrarEvento, ErrorGoogleAuth, leerEvento, listarCalendarios, listarEventos,
+  listarInstancias, modificarEvento,
 } from './google.ts';
-import { debeAvisarFalla, mapearEvento, type EventoGoogle, type FilaOcurrencia } from './gcal.ts';
+import {
+  debeAvisarFalla, mapearEvento, rruleConHasta, type EventoGoogle, type FilaOcurrencia,
+} from './gcal.ts';
 import { leerAjustes } from './db.ts';
 import { enviarMensaje } from './telegram.ts';
 
@@ -155,6 +158,88 @@ export async function refrescarSerie(
     p_calendar_id: calendarId, p_serie_id: eventId, p_filas: filas,
   });
   if (error) throw new Error(`No pude refrescar el evento: ${error.message}`);
+}
+
+/* ═══════════════ Propuestas confirmadas con botones ═══════════════ */
+
+export interface PayloadCerrar {
+  ultimo_dia: string;
+  series: { serie_id: string; calendar_id: string; titulo: string }[];
+}
+
+export interface PayloadBorrar {
+  calendar_id: string;
+  event_id: string;     // la serie entera o una sola ocurrencia
+  titulo: string;
+  serie: boolean;
+}
+
+/**
+ * Ejecuta lo que Ethian acaba de confirmar con ✅.
+ *
+ * La propuesta se RECLAMA antes de tocar Google: un solo `update … where
+ * estado = 'pendiente'`. Si el botón se pulsa dos veces, o llegan las dos
+ * pulsaciones a la vez, solo una gana; la otra ve que ya no está pendiente y
+ * no repite nada.
+ */
+export async function aplicarPropuesta(sb: SupabaseClient, id: string): Promise<string> {
+  const { data: p, error } = await sb.from('gcal_propuestas')
+    .update({ estado: 'aplicada' })
+    .eq('id', id).eq('estado', 'pendiente')
+    .select('accion, payload')
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!p) return 'Eso ya se había hecho';
+
+  const { timezone: tz } = await leerAjustes(sb);
+  try {
+    if (p.accion === 'cerrar') {
+      const { ultimo_dia, series } = p.payload as PayloadCerrar;
+      const cerradas: string[] = [];
+      const fallidas: string[] = [];
+      for (const s of series) {
+        try {
+          const ev = await leerEvento(s.calendar_id, s.serie_id);
+          if (!ev.recurrence?.length) throw new Error('ya no se repite');
+          const todoElDia = Boolean(ev.start?.date);
+          await modificarEvento(s.calendar_id, s.serie_id, {
+            recurrence: rruleConHasta(ev.recurrence, ultimo_dia, todoElDia, tz),
+          });
+          await refrescarSerie(sb, s.calendar_id, s.serie_id).catch(() => {});
+          cerradas.push(s.titulo);
+        } catch (e) {
+          if (e instanceof ErrorGoogleAuth) throw e;
+          fallidas.push(`${s.titulo} (${(e as Error).message})`);
+        }
+      }
+      if (!cerradas.length) throw new Error(fallidas.join('; '));
+      return `✅ Cerradas ${cerradas.length}: ${cerradas.join(', ')}` +
+        (fallidas.length ? `\n⚠️ No pude: ${fallidas.join('; ')}` : '');
+    }
+
+    const b = p.payload as PayloadBorrar;
+    try {
+      await borrarEvento(b.calendar_id, b.event_id);
+    } catch (e) {
+      // Ya no estaba: el resultado es el mismo que se pidió.
+      if (!/HTTP 404|HTTP 410/.test((e as Error).message)) throw e;
+    }
+    await refrescarSerie(sb, b.calendar_id, b.event_id).catch(() => {});
+    return `🗑 Borrado: ${b.titulo}`;
+  } catch (e) {
+    await sb.from('gcal_propuestas').update({ estado: 'fallida' }).eq('id', id);
+    if (e instanceof ErrorGoogleAuth) return '⚠️ Perdí el permiso de Google Calendar, así que no terminé. Revisa tu calendario.';
+    return `⚠️ No pude hacerlo: ${(e as Error).message}`;
+  }
+}
+
+/** ✖️: solo descarta lo que seguía pendiente. */
+export async function descartarPropuesta(sb: SupabaseClient, id: string): Promise<string> {
+  const { data } = await sb.from('gcal_propuestas')
+    .update({ estado: 'descartada' })
+    .eq('id', id).eq('estado', 'pendiente')
+    .select('id').maybeSingle();
+  return data ? 'Listo, no toqué nada' : 'Eso ya se había resuelto';
 }
 
 /* ═══════════════ Lecturas ═══════════════ */

@@ -241,6 +241,23 @@ async function manejarBoton(cb: Record<string, any>) {
       break;
     }
 
+    /* ── Propuestas sobre Google Calendar (cerrar series, borrar) ── */
+    case 'gp': {
+      // Lo primero es quitar el relojito: Google puede tardar varios segundos
+      // con muchas series, y Telegram reintenta si no se le contesta.
+      await responderCallback(cb.id, 'Un momento…');
+      const { aplicarPropuesta } = await import('../_shared/gcal-service.ts');
+      const texto = await aplicarPropuesta(sb, id);
+      if (chatId) await enviarMensaje(chatId, escapar(texto));
+      return;
+    }
+
+    case 'gx': {
+      const { descartarPropuesta } = await import('../_shared/gcal-service.ts');
+      aviso = await descartarPropuesta(sb, id);
+      break;
+    }
+
     default:
       aviso = 'No entendí ese botón';
   }

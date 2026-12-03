@@ -17,7 +17,7 @@ import assert from 'node:assert/strict';
 import {
   agruparSeries, avisosPorDefecto, construirCuerpoEvento, construirRrule,
   cuerpoDeCambios, debeAvisarFalla, mapearEvento, minutosEntre, notaDeFrescura,
-  primeraFechaConDia, puedeModificar, rruleConHasta, validarEntrada,
+  primeraFechaConDia, puedeModificar, rruleConHasta, textoPropuesta, validarEntrada,
   type FilaOcurrencia,
 } from './gcal.ts';
 
@@ -281,4 +281,19 @@ test('cuerpoDeCambios: avisos nuevos', () => {
 
 test('cuerpoDeCambios: hora inválida se rechaza', () => {
   assert.throws(() => cuerpoDeCambios(ACTUAL, { hora_inicio: '7pm' }, TZ));
+});
+
+/* ═══════════════ Propuestas ═══════════════ */
+
+test('textoPropuesta: cerrar lista las series y el último día', () => {
+  const t = textoPropuesta('cerrar', ['Redes <G206>', 'Core III'], '2026-12-05');
+  assert.match(t, /Cerrar 2 series/);
+  assert.match(t, /Redes &lt;G206&gt;/);   // escapado para Telegram
+  assert.match(t, /2026-12-05/);
+  assert.match(t, /no se borra/i);
+});
+
+test('textoPropuesta: borrar dice si es la serie entera', () => {
+  assert.match(textoPropuesta('borrar', ['Gimnasio'], null, true), /toda la serie/);
+  assert.doesNotMatch(textoPropuesta('borrar', ['Gimnasio'], null, false), /toda la serie/);
 });
