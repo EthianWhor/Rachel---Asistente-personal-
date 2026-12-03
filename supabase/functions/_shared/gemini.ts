@@ -262,8 +262,37 @@ export async function conversar(opciones: {
     contents.push({ role: 'user', parts: respuestas });
   }
 
+  // Sin acciones, de verdad se dio vueltas sin llegar a nada.
+  if (!acciones.length) {
+    return {
+      texto: 'Me enredé dando vueltas con esa petición. ¿La puedes decir más simple?',
+      acciones,
+    };
+  }
+
+  // Se acabaron las rondas DESPUÉS de hacer algo: el trabajo está hecho y
+  // solo faltó contarlo. Una petición más, con las herramientas apagadas,
+  // para que el modelo redacte con los resultados a la vista. Antes aquí se
+  // respondía «me enredé» y Ethian creía que había fallado lo que sí se hizo
+  // (cerrar las clases del semestre: consultar, proponer, y sin ronda para
+  // decirlo).
+  try {
+    if (limite - Date.now() > 3000) {
+      const datos = await pedir({
+        ...cuerpoBase,
+        toolConfig: { functionCallingConfig: { mode: 'NONE' } },
+        contents,
+      }, clave, limite);
+      const texto = (datos?.candidates?.[0]?.content?.parts ?? [])
+        .map((p: Parte) => p.text ?? '').join('').trim();
+      if (texto) return { texto, acciones };
+    }
+  } catch (e) {
+    console.warn('[gemini] no pude redactar el cierre:', (e as Error).message);
+  }
+
   return {
-    texto: 'Me enredé dando vueltas con esa petición. ¿La puedes decir más simple?',
+    texto: 'Lo hice, pero me quedé sin vueltas para contártelo bien. ¿Te cuento qué quedó?',
     acciones,
   };
 }
