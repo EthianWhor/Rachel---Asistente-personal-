@@ -13,6 +13,8 @@
  * lo crea, y las que importan son las de Ethian.
  */
 
+import type { EventoGoogle } from './gcal.ts';
+
 const URL_TOKEN = 'https://oauth2.googleapis.com/token';
 
 /** El permiso de Google ya no sirve: revocado, caducado o mal copiado. */
@@ -65,4 +67,86 @@ export async function obtenerAccessToken(): Promise<string> {
   const segundos = Number(datos.expires_in ?? 3600);
   cache = { token, vence: Date.now() + segundos * 1000 - MARGEN_MS };
   return token;
+}
+
+/* ═══════════════ Calendar API v3 ═══════════════ */
+
+const API = 'https://www.googleapis.com/calendar/v3';
+
+/** Una llamada a la API. 401 = permiso caído; el resto, error con el estado. */
+async function llamar<T>(metodo: string, ruta: string, cuerpo?: unknown): Promise<T> {
+  const token = await obtenerAccessToken();
+  const r = await fetch(`${API}${ruta}`, {
+    method: metodo,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...(cuerpo ? { 'Content-Type': 'application/json' } : {}),
+    },
+    body: cuerpo ? JSON.stringify(cuerpo) : undefined,
+  });
+  if (r.status === 204) return undefined as T;
+  const datos = await r.json().catch(() => ({})) as Record<string, any>;
+  if (r.status === 401) throw new ErrorGoogleAuth(`Google: ${datos.error?.message ?? 'no autorizado'}`);
+  if (!r.ok) throw new Error(`Google ${metodo} ${ruta.split('?')[0]}: HTTP ${r.status} ${datos.error?.message ?? ''}`.trim());
+  return datos as T;
+}
+
+const cal = (id: string) => `/calendars/${encodeURIComponent(id)}`;
+
+/** Recorre todas las páginas de un listado. */
+async function paginar<T>(ruta: string, params: Record<string, string>): Promise<T[]> {
+  const items: T[] = [];
+  let pageToken: string | undefined;
+  do {
+    const q = new URLSearchParams({ ...params, ...(pageToken ? { pageToken } : {}) });
+    const pag = await llamar<{ items?: T[]; nextPageToken?: string }>('GET', `${ruta}?${q}`);
+    items.push(...(pag.items ?? []));
+    pageToken = pag.nextPageToken;
+  } while (pageToken);
+  return items;
+}
+
+/** Los calendarios que Ethian tiene marcados como visibles. */
+export async function listarCalendarios(): Promise<{ id: string; summary: string }[]> {
+  const todos = await paginar<{ id: string; summary: string; selected?: boolean }>(
+    '/users/me/calendarList', { maxResults: '250' });
+  return todos.filter((c) => c.selected !== false).map(({ id, summary }) => ({ id, summary }));
+}
+
+/** Eventos de la ventana, con las series ya expandidas en ocurrencias. */
+export function listarEventos(calendarId: string, desde: string, hasta: string): Promise<EventoGoogle[]> {
+  return paginar<EventoGoogle>(`${cal(calendarId)}/events`, {
+    singleEvents: 'true', orderBy: 'startTime',
+    timeMin: desde, timeMax: hasta, maxResults: '2500',
+  });
+}
+
+/** Las ocurrencias de una serie dentro de la ventana. */
+export function listarInstancias(
+  calendarId: string, eventId: string, desde: string, hasta: string,
+): Promise<EventoGoogle[]> {
+  return paginar<EventoGoogle>(`${cal(calendarId)}/events/${encodeURIComponent(eventId)}/instances`, {
+    timeMin: desde, timeMax: hasta, maxResults: '2500',
+  });
+}
+
+export function leerEvento(
+  calendarId: string, eventId: string,
+): Promise<EventoGoogle & { recurrence?: string[] }> {
+  return llamar('GET', `${cal(calendarId)}/events/${encodeURIComponent(eventId)}`);
+}
+
+export function crearEvento(calendarId: string, cuerpo: Record<string, unknown>): Promise<EventoGoogle> {
+  return llamar('POST', `${cal(calendarId)}/events`, cuerpo);
+}
+
+/** PATCH: solo cambia los campos que se mandan. */
+export function modificarEvento(
+  calendarId: string, eventId: string, cambios: Record<string, unknown>,
+): Promise<EventoGoogle> {
+  return llamar('PATCH', `${cal(calendarId)}/events/${encodeURIComponent(eventId)}`, cambios);
+}
+
+export async function borrarEvento(calendarId: string, eventId: string): Promise<void> {
+  await llamar('DELETE', `${cal(calendarId)}/events/${encodeURIComponent(eventId)}`);
 }

@@ -52,6 +52,31 @@ select cron.schedule(
 );
 
 
+-- ── 4 · El espejo de Google Calendar ────────────────────────
+-- Cada 15 minutos `gcal-sync` vuelve a leer el calendario de Ethian
+-- (desde ayer hasta dentro de 60 días) y reemplaza la copia en
+-- `gcal_ocurrencias`. Idempotente: una pasada de más solo reescribe lo mismo.
+-- Un timeout más largo: con varios calendarios tarda unos segundos.
+select cron.schedule(
+  'rachel-gcal',
+  '*/15 * * * *',
+  $cron$
+    select net.http_post(
+      url     := 'https://TU_PROJECT_REF.supabase.co/functions/v1/gcal-sync',
+      headers := jsonb_build_object(
+        'Content-Type',  'application/json',
+        'Authorization', 'Bearer ' || (
+          select decrypted_secret from vault.decrypted_secrets
+          where name = 'rachel_service_key'
+        )
+      ),
+      body                 := '{}'::jsonb,
+      timeout_milliseconds := 30000
+    );
+  $cron$
+);
+
+
 -- ── Comprobaciones ──────────────────────────────────────────
 -- Ver los trabajos programados:
 --     select jobid, jobname, schedule, active from cron.job;
@@ -70,3 +95,4 @@ select cron.schedule(
 --
 -- Quitar el trabajo:
 --     select cron.unschedule('rachel-recordatorios');
+--     select cron.unschedule('rachel-gcal');

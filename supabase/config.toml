@@ -23,3 +23,6 @@ verify_jwt = false
 [functions.send-reminders]
 # La invoca pg_cron con la service_role key en la cabecera Authorization.
 verify_jwt = true
+
+[functions.gcal-sync]
+verify_jwt = true
