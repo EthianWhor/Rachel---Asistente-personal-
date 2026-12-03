@@ -84,7 +84,9 @@ const servidor = createServer(async (req, res) => {
       : `${antes.trimEnd()}\n${linea}\n`;
     writeFileSync(archivo, despues);
     console.log(`\nListo: GOOGLE_REFRESH_TOKEN guardado en ${archivo}.`);
-    console.log('Para Supabase: supabase secrets set --env-file .env.local\n');
+    // No `secrets set --env-file .env.local`: subiría también el token de la
+    // CLI y la contraseña de la base a las Edge Functions.
+    console.log('Cárgalo en Supabase junto con los otros secretos de Google (ver docs/SETUP.md).\n');
   } else {
     console.log('\nNo encontré .env.local. Guarda tú esta línea ahí:\n');
     console.log(`GOOGLE_REFRESH_TOKEN=${datos.refresh_token}\n`);
