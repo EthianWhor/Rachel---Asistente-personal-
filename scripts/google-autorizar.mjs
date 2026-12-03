@@ -5,14 +5,15 @@
  *
  * Necesita GOOGLE_CLIENT_ID y GOOGLE_CLIENT_SECRET en `.env.local` (cliente
  * OAuth de tipo «App de escritorio»; ver docs/SETUP.md). Abre el navegador,
- * aceptas con tu cuenta de Google, e imprime el GOOGLE_REFRESH_TOKEN que hay
- * que cargar con `supabase secrets set`.
+ * aceptas con tu cuenta de Google, y guarda el GOOGLE_REFRESH_TOKEN en
+ * `.env.local` (luego se carga con `supabase secrets set`).
  *
  * El servidor escucha solo en 127.0.0.1 y se apaga al recibir la respuesta.
  */
 
 import { createServer } from 'node:http';
 import { exec } from 'node:child_process';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 
 const PUERTO = 53682;
 const REDIRECT = `http://127.0.0.1:${PUERTO}`;
@@ -72,8 +73,22 @@ const servidor = createServer(async (req, res) => {
     return terminar('No se pudo obtener el permiso. Mira la terminal.', 1);
   }
 
-  console.log('\nListo. Carga este secreto en Supabase y en .env.local:\n');
-  console.log(`GOOGLE_REFRESH_TOKEN=${datos.refresh_token}\n`);
+  // Se escribe en .env.local en vez de imprimirse: un token en pantalla
+  // acaba copiado en chats, capturas e historiales de terminal.
+  const archivo = '.env.local';
+  if (existsSync(archivo)) {
+    const linea = `GOOGLE_REFRESH_TOKEN=${datos.refresh_token}`;
+    const antes = readFileSync(archivo, 'utf8');
+    const despues = /^GOOGLE_REFRESH_TOKEN=.*$/m.test(antes)
+      ? antes.replace(/^GOOGLE_REFRESH_TOKEN=.*$/m, linea)
+      : `${antes.trimEnd()}\n${linea}\n`;
+    writeFileSync(archivo, despues);
+    console.log(`\nListo: GOOGLE_REFRESH_TOKEN guardado en ${archivo}.`);
+    console.log('Para Supabase: supabase secrets set --env-file .env.local\n');
+  } else {
+    console.log('\nNo encontré .env.local. Guarda tú esta línea ahí:\n');
+    console.log(`GOOGLE_REFRESH_TOKEN=${datos.refresh_token}\n`);
+  }
   terminar('Listo, ya puedes cerrar esta pestaña y volver a la terminal.');
 });
 
