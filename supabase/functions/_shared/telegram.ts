@@ -59,6 +59,22 @@ export function enviarMensaje(
   });
 }
 
+/**
+ * Muestra «escribiendo…» en el chat hasta que se llame a la función que
+ * devuelve. Telegram lo borra solo a los 5 s, así que se renueva cada 4.
+ *
+ * Una respuesta con herramientas tarda de 5 a 20 s; sin esto el chat se
+ * queda quieto y no se sabe si Rachel recibió el mensaje.
+ * Los fallos se ignoran: es un adorno, no puede tumbar la respuesta.
+ */
+export function mostrarEscribiendo(chatId: number | string): () => void {
+  const enviar = () =>
+    llamar('sendChatAction', { chat_id: chatId, action: 'typing' }).catch(() => {});
+  enviar();
+  const intervalo = setInterval(enviar, 4000);
+  return () => clearInterval(intervalo);
+}
+
 /** Quita el "relojito" del botón. Si no se llama, el cliente parece colgado. */
 export function responderCallback(id: string, texto?: string) {
   return llamar('answerCallbackQuery', {

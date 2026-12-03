@@ -19,7 +19,8 @@ import { construirVista } from '../_shared/tools.ts';
 import { componer, enrutar } from '../_shared/agentes.ts';
 import { admin, guardarTurno, leerAjustes, leerHistorial } from '../_shared/db.ts';
 import {
-  editarMensaje, enviarMensaje, escapar, responderCallback, webhookAutentico,
+  editarMensaje, enviarMensaje, escapar, mostrarEscribiendo, responderCallback,
+  webhookAutentico,
 } from '../_shared/telegram.ts';
 
 /**
@@ -129,22 +130,28 @@ async function manejarMensaje(msg: Record<string, any>) {
   /* Telegram enruta igual que la app. Es lo que permite mandarle «gasté 30
      mil en el almuerzo» desde la calle, con el portátil apagado: el agente
      financiero vive en `_shared/` justamente para esto. */
-  const ruta = await enrutar(paraGemini);
-  const { sistema, herramientas, maxRondas } = componer({
-    sb,
-    ajustes,
-    agentes: ruta.agentes,
-    canal: 'telegram',
-    origen: 'telegram',
-  });
+  const dejarDeEscribir = mostrarEscribiendo(chatId);
+  let salida: Awaited<ReturnType<typeof conversar>>;
+  try {
+    const ruta = await enrutar(paraGemini);
+    const { sistema, herramientas, maxRondas } = componer({
+      sb,
+      ajustes,
+      agentes: ruta.agentes,
+      canal: 'telegram',
+      origen: 'telegram',
+    });
 
-  const salida = await conversar({
-    sistema,
-    historial: await leerHistorial(sb, 6),
-    mensaje: paraGemini,
-    herramientas,
-    maxRondas,
-  });
+    salida = await conversar({
+      sistema,
+      historial: await leerHistorial(sb, 6),
+      mensaje: paraGemini,
+      herramientas,
+      maxRondas,
+    });
+  } finally {
+    dejarDeEscribir();
+  }
 
   await guardarTurno(sb, 'user', texto, 'telegram');
   await guardarTurno(sb, 'assistant', salida.texto, 'telegram');
@@ -161,6 +168,29 @@ async function manejarMensaje(msg: Record<string, any>) {
 }
 
 /* ═══════════════ Botones ═══════════════ */
+
+/**
+ * Reescribe el mensaje de una propuesta con su estado al pie y SIN botones.
+ *
+ * Quitar los botones es la mitad del arreglo: un ✅ que ya no está no se
+ * puede pulsar dos veces. El texto original llega sin formato (Telegram no
+ * devuelve el HTML), así que se escapa y se pierde la negrita: es preferible
+ * a que el mensaje cambie de contenido.
+ *
+ * Nunca lanza: si la edición falla, el trabajo sigue y el resultado llega
+ * igual en el mensaje nuevo.
+ */
+async function marcarPropuesta(cb: Record<string, any>, estado: string): Promise<void> {
+  const chatId = cb.message?.chat?.id as number | undefined;
+  const messageId = cb.message?.message_id as number | undefined;
+  if (!chatId || !messageId) return;
+  const original = String(cb.message?.text ?? '').trim();
+  try {
+    await editarMensaje(chatId, messageId, `${escapar(original)}\n\n<b>${estado}</b>`);
+  } catch (e) {
+    console.warn('[telegram] no pude marcar la propuesta:', String(e));
+  }
+}
 
 async function manejarBoton(cb: Record<string, any>) {
   const sb = admin();
@@ -243,11 +273,20 @@ async function manejarBoton(cb: Record<string, any>) {
 
     /* ── Propuestas sobre Google Calendar (cerrar series, borrar) ── */
     case 'gp': {
-      // Lo primero es quitar el relojito: Google puede tardar varios segundos
-      // con muchas series, y Telegram reintenta si no se le contesta.
-      await responderCallback(cb.id, 'Un momento…');
+      // Google tarda varios segundos con muchas series. Antes, en ese rato el
+      // mensaje seguía igual, con los botones vivos, y daban ganas de volver
+      // a pulsar para ver si había funcionado. Ahora lo primero es decir
+      // «ya me encargo» EN el mismo mensaje y quitarle los botones.
+      await responderCallback(cb.id);
+      await marcarPropuesta(cb, '⏳ Listo, ya me encargo…');
+
       const { aplicarPropuesta } = await import('../_shared/gcal-service.ts');
       const texto = await aplicarPropuesta(sb, id);
+
+      const bien = texto.startsWith('✅') || texto.startsWith('🗑');
+      await marcarPropuesta(cb, bien ? '✅ Hecho' : texto.startsWith('Eso ya') ? '✅ Ya estaba hecho' : '⚠️ No se pudo');
+      // El resultado va en un mensaje nuevo: una edición no suena, y Ethian
+      // tiene que enterarse de que terminó aunque haya cerrado el chat.
       if (chatId) await enviarMensaje(chatId, escapar(texto));
       return;
     }
@@ -255,7 +294,9 @@ async function manejarBoton(cb: Record<string, any>) {
     case 'gx': {
       const { descartarPropuesta } = await import('../_shared/gcal-service.ts');
       aviso = await descartarPropuesta(sb, id);
-      break;
+      await marcarPropuesta(cb, '✖️ Cancelado, no toqué nada');
+      await responderCallback(cb.id, aviso);
+      return;
     }
 
     default:
